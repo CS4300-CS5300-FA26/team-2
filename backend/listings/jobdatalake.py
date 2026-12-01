@@ -96,6 +96,7 @@ def search_jobs(api_key, query, limit, country, job_function=""):
     # the jobs are in the "jobs" part of the reply
     return data["jobs"]
 
+
 # ------------------------------------------------------------
 # Ask JobDataLake for descriptions
 # I wish I could have just gotten this in search_jobs but jobdatalake has special needs for descriptions.

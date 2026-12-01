@@ -24,10 +24,11 @@ class Listing(models.Model):
     apply_url = models.URLField(max_length=500, blank=True, default="")
     # The job description
     description = models.TextField(blank=True, default="")
-    
+
     # How the listing shows uo
     def __str__(self):
         return self.title + " at " + self.company
+
 
 # Bookmark class allows for extra info about saved jobs
 class Bookmark(models.Model):

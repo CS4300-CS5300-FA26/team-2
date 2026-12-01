@@ -230,6 +230,7 @@ def report_listing(request, listing_id):
     )
     return JsonResponse({"id": report.id}, status=201)
 
+
 # Sprint 4
 # US4A: Return job description
 @api_login_required
