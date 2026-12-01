@@ -1,5 +1,6 @@
 """JSON API for the job feed and saved jobs (session auth, 401 JSON when logged out)."""
 import json
+from django.conf import settings
 from accounts.api import is_profile_complete
 from functools import wraps
 
@@ -9,6 +10,7 @@ from django.views.decorators.http import require_http_methods
 from django.db.models import F
 
 from .models import Bookmark, Listing, Note, Report
+from .jobdatalake import JobDataLakeError, get_job_description
 
 from django.utils import timezone   # So that reports record when they were made
 
@@ -227,3 +229,26 @@ def report_listing(request, listing_id):
         reportReason=reason,
     )
     return JsonResponse({"id": report.id}, status=201)
+
+
+# Sprint 4
+# US4A: Return job description
+@api_login_required
+@require_http_methods(["GET"])
+def get_description(request, listing_id):
+    # Get the listing
+    listing = get_object_or_404(Listing, id=listing_id)
+    # If already has description in database or is not from jobdatalake
+    if listing.description or not listing.external_id:
+        return JsonResponse({"description": listing.description})
+    # if the jobdatalake api key not set, error
+    if not settings.JOBDATALAKE_API_KEY:
+        return JsonResponse({"detail": "JOBDATALAKE_API_KEY is not set."}, status=503)
+    try:
+        # Try to get the jobdatalake description
+        listing.description = get_job_description(settings.JOBDATALAKE_API_KEY, listing.external_id)
+    except JobDataLakeError as error:
+        return JsonResponse({"detail": str(error)}, status=502)
+    # Save the description in the listing
+    listing.save(update_fields=["description"])
+    return JsonResponse({"description": listing.description})

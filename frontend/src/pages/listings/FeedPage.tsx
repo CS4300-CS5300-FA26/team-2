@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiGet, apiPost } from "../../api/client";
+import ReactMarkdown from "react-markdown"; // React allows for text to be interpreted as markdown :3
 import { CredScore, Listing, errorText, useAuthRedirect, JobDetails, ReportReason } from "./shared";
 import FilterMenu, { FeedFilters } from "./FilterMenu";
 import "./listings.css";
@@ -94,6 +95,35 @@ function ListingCard({ l, toggle, report, key }: ListingCardProps) {
   const [isBeingReported, setIsBeingReported] = useState(false);
   const [isReported, setIsReported] = useState(false);
 
+  // Change card in description opening
+  const [descriptionOpen, setDescriptionOpen] = useState(false);
+  const [description, setDescription] = useState<string | null>(null);
+  const [descriptionLoading, setDescriptionLoading] = useState(false);
+  const [descriptionError, setDescriptionError] = useState("");
+  const authRedirect = useAuthRedirect();
+
+  // Load description for job listing if listing is expanded
+  async function loadDescription() {
+    setDescriptionLoading(true);
+    setDescriptionError("");
+    try {
+      const result = await apiGet<{ description: string }>(`/api/listings/${l.id}/description/`);
+      setDescription(result.description);
+    } catch (e) {
+      if (!authRedirect(e)) setDescriptionError(errorText(e));
+    } finally {
+      setDescriptionLoading(false);
+    }
+  }
+
+  function toggleDescription() {
+    const opening = !descriptionOpen;
+    setDescriptionOpen(opening);
+    if (opening && description === null && !descriptionLoading) {
+      void loadDescription();
+    }
+  }
+
   // Tie what backend knows to what frontend shows
   const REPORT_OPTIONS: [ReportReason, string][] = [
     ["fake", "This listing seems fake or a scam"],
@@ -112,7 +142,7 @@ function ListingCard({ l, toggle, report, key }: ListingCardProps) {
   // Shows normally
   else if (!isBeingReported) {
     return (
-      <li key={l.id} className="card listing">
+      <li key={l.id} className="card listing feed-listing">
         <div>
           <h3>{l.title}</h3>
             <p>{l.company}</p>
@@ -146,6 +176,31 @@ function ListingCard({ l, toggle, report, key }: ListingCardProps) {
               </div>
 
             </div>
+            <div className="feed-description-toggle">
+              <button
+                type="button"
+                className="description-caret-button"
+                aria-label={descriptionOpen ? "Hide job description" : "Show job description"}
+                aria-expanded={descriptionOpen}
+                aria-controls={`description-${l.id}`}
+                onClick={toggleDescription}
+              >
+                <svg className={descriptionOpen ? "description-caret--open" : ""} viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="m3 6 5 5 5-5" />
+                </svg>
+              </button>
+            </div>
+            {descriptionOpen && (
+              <div id={`description-${l.id}`} className="feed-job-description">
+                {descriptionLoading && <p role="status">Loading description…</p>}
+                {descriptionError && <p role="alert">{descriptionError}</p>}
+                {!descriptionLoading && !descriptionError && description !== null && (
+                  description
+                    ? <ReactMarkdown>{description}</ReactMarkdown>
+                    : <p>No description is available for this listing.</p>
+                )}
+              </div>
+            )}
       </li>
     );
   }

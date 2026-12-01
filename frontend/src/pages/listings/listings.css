@@ -8,6 +8,16 @@
 .listing h3 { margin: 0 0 4px; }
 .listing p { margin: 0; opacity: 0.75; }
 .listing-actions { display: flex; align-items: center; gap: 8px; }
+.feed-listing { flex-wrap: wrap; row-gap: 4px; padding: 16px 8px 4px; }
+.feed-description-toggle { flex: 0 0 100%; }
+.description-caret-button { display: grid; place-items: center; width: 24px; height: 24px; padding: 2px; border: 0; border-radius: 50%; background: none; color: inherit; cursor: pointer; }
+.description-caret-button:hover { background: rgba(127, 127, 127, 0.18); }
+.description-caret-button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.description-caret-button svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; }
+.description-caret--open { transform: rotate(180deg); }
+.feed-job-description { flex: 0 0 100%; padding-top: 12px; border-top: 1px solid rgba(127, 127, 127, 0.3); overflow-wrap: anywhere; }
+.feed-job-description > :first-child { margin-top: 0; }
+.feed-job-description > :last-child { margin-bottom: 0; }
 
 .bookmark-button { background: none; border: none; color: inherit; cursor: pointer; padding: 8px; border-radius: 50%; }
 .bookmark-button:hover { background: rgba(127, 127, 127, 0.18); }
