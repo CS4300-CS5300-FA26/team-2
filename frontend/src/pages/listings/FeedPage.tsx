@@ -244,6 +244,16 @@ function ListingCard({ l, toggle, report, key }: ListingCardProps) {
             Submit Report
           </button>
         </form>
+        <div>
+          <button
+            type="button"
+            className="report-cancel"
+            aria-label="Cancel report"
+            onClick={() => setIsBeingReported(false)}
+          >
+            X
+          </button>
+        </div>
       </li>
     );
   }
