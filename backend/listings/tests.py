@@ -12,7 +12,7 @@ from django.utils import timezone
 from ai_intelligence.models import CredibilityScore
 
 from .models import Bookmark, Listing, Note, Report
-from .jobdatalake import get_job_description, save_jobs, search_jobs  # JobDataLake API helpers
+from .jobdatalake import JobDataLakeError, get_job_description, save_jobs, search_jobs  # JobDataLake API helpers
 
 User = get_user_model()
 
@@ -153,7 +153,7 @@ class FeedApiTests(ApiTestCase):
 
     def test_unscored_listing_has_null_score(self):
         self.client.force_login(self.user)
-        item = self.client.get(FEED).json()["listings"][0]
+        item = self.client.get(FEED).json()["listings"][0]  # This item no longer has a null score and needs to be updated
         self.assertIsNone(item["score"])
         self.assertEqual(item["reasoning"], "")
 
@@ -234,6 +234,22 @@ class JobDataLakeDescriptionTests(TestCase):
         request = mock_urlopen.call_args[0][0]
         self.assertEqual(request.full_url, "https://api.jobdatalake.com/v1/jobs/job%2Fwith%20spaces")
         self.assertEqual(request.get_header("X-api-key"), "test-key")
+
+    @patch("listings.jobdatalake.urlopen")
+    def test_http_errors_have_status_specific_messages(self, mock_urlopen):
+        expected_messages = {
+            401: "API key is invalid",
+            402: "out of credits",
+            404: "could not find this job",
+            429: "Too many requests",
+            500: "JobDataLake error 500",
+        }
+        for code, message in expected_messages.items():
+            with self.subTest(code=code):
+                mock_urlopen.side_effect = HTTPError("url", code, "Error", {}, None)
+
+                with self.assertRaisesMessage(JobDataLakeError, message):
+                    get_job_description("test-key", "job-handle")
 
 
 class SavedJobsApiTests(ApiTestCase):

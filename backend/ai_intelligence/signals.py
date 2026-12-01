@@ -85,7 +85,8 @@ def create_credscore(sender, instance, created, raw=False, **kwargs):
                 Give your response in this format, as the response will be spliced in code, no other fluff:
                 'Reasons: [256 or less characters of 1-5 word reasons]; Final Score: [number score 1-100]'.
                 This is the job listing -> Title: {instance.title}; Company: {instance.company};
-                When created: {instance.created_at};"""}]
+                When created: {instance.created_at}; location: {instance.location}; Remote or on-site: {instance.remote_type};
+                The company page: {instance.apply_url}; The job description: {instance.description}"""}]
         )
 
         answer = response.choices[0].message.content

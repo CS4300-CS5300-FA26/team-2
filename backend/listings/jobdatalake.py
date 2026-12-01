@@ -112,15 +112,18 @@ def get_job_description(api_key, job_handle):
         with urlopen(Request(full_url, headers=headers), timeout=30) as response:
             data = json.load(response)
     except HTTPError as error:
-        if error.code == 401:
-            raise JobDataLakeError("JobDataLake says the API key is invalid. Check JOBDATALAKE_API_KEY.")
-        if error.code == 402:
-            raise JobDataLakeError("JobDataLake account is out of credits.")
-        if error.code == 404:
-            raise JobDataLakeError("JobDataLake could not find this job.")
-        if error.code == 429:
-            raise JobDataLakeError("Too many requests to JobDataLake. Wait a moment and try again.")
-        raise JobDataLakeError(f"JobDataLake error {error.code}.")
+        match error.code:
+            case 401:
+                message = "JobDataLake says the API key is invalid. Check JOBDATALAKE_API_KEY."
+            case 402:
+                message = "JobDataLake account is out of credits."
+            case 404:
+                message = "JobDataLake could not find this job."
+            case 429:
+                message = "Too many requests to JobDataLake. Wait a moment and try again."
+            case _:
+                message = f"JobDataLake error {error.code}."
+        raise JobDataLakeError(message)
     except URLError as error:
         raise JobDataLakeError(f"Could not reach JobDataLake: {error.reason}")
     except TimeoutError:
@@ -128,10 +131,17 @@ def get_job_description(api_key, job_handle):
     except (UnicodeDecodeError, ValueError):
         raise JobDataLakeError("JobDataLake sent back something we couldn't read.")
 
-    job = data.get("job", data) if isinstance(data, dict) else None
-    if not isinstance(job, dict) or not isinstance(job.get("description"), str):
+    if not isinstance(data, dict):
         raise JobDataLakeError("JobDataLake sent back a reply without a job description.")
-    return job["description"]
+
+    job = data.get("job", data)
+    if not isinstance(job, dict):
+        raise JobDataLakeError("JobDataLake sent back a reply without a job description.")
+
+    description = job.get("description")
+    if not isinstance(description, str):
+        raise JobDataLakeError("JobDataLake sent back a reply without a job description.")
+    return description
 
 
 # ------------------------------------------------------------
