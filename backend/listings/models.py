@@ -22,14 +22,14 @@ class Listing(models.Model):
     remote_type = models.CharField(max_length=20, blank=True, default="")
     # the company's page for applying to this job
     apply_url = models.URLField(max_length=500, blank=True, default="")
-
+    # The job description
+    description = models.TextField(blank=True, default="")
+    
     # How the listing shows uo
     def __str__(self):
         return self.title + " at " + self.company
 
 # Bookmark class allows for extra info about saved jobs
-
-
 class Bookmark(models.Model):
     # which user saved it
     # setting.AUTH allows for line to keep wroking if team mate chnges user model

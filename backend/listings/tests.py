@@ -12,7 +12,7 @@ from django.utils import timezone
 from ai_intelligence.models import CredibilityScore
 
 from .models import Bookmark, Listing, Note, Report
-from .jobdatalake import save_jobs, search_jobs  # Sprint 3: for the import tests
+from .jobdatalake import get_job_description, save_jobs, search_jobs  # JobDataLake API helpers
 
 User = get_user_model()
 
@@ -167,6 +167,73 @@ class FeedApiTests(ApiTestCase):
 
     def test_listing_str(self):
         self.assertEqual(str(self.listing), "Software Intern at Lockheed")
+
+    def test_description_endpoint_returns_saved_description(self):
+        self.listing.description = "## Responsibilities\n\nWrite reliable software."
+        self.listing.save()
+        self.client.force_login(self.user)
+
+        response = self.client.get(f"/api/listings/{self.listing.id}/description/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {"description": "## Responsibilities\n\nWrite reliable software."},
+        )
+
+    @override_settings(JOBDATALAKE_API_KEY="test-key")
+    @patch("listings.api.get_job_description")
+    def test_description_endpoint_fetches_and_caches_missing_description(self, mock_get_description):
+        self.listing.external_id = "software-intern-123"
+        self.listing.save()
+        self.client.force_login(self.user)
+        mock_get_description.return_value = "## Responsibilities\n\nWrite reliable software."
+
+        response = self.client.get(f"/api/listings/{self.listing.id}/description/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"description": "## Responsibilities\n\nWrite reliable software."})
+        mock_get_description.assert_called_once_with("test-key", "software-intern-123")
+        self.listing.refresh_from_db()
+        self.assertEqual(self.listing.description, "## Responsibilities\n\nWrite reliable software.")
+
+    @patch("listings.api.get_job_description")
+    def test_cached_description_does_not_spend_another_credit(self, mock_get_description):
+        self.listing.description = "Already cached"
+        self.listing.external_id = "software-intern-123"
+        self.listing.save()
+        self.client.force_login(self.user)
+
+        response = self.client.get(f"/api/listings/{self.listing.id}/description/")
+
+        self.assertEqual(response.json(), {"description": "Already cached"})
+        mock_get_description.assert_not_called()
+
+    @override_settings(JOBDATALAKE_API_KEY="")
+    @patch("listings.api.get_job_description")
+    def test_description_fetch_requires_api_key(self, mock_get_description):
+        self.listing.external_id = "software-intern-123"
+        self.listing.save()
+        self.client.force_login(self.user)
+
+        response = self.client.get(f"/api/listings/{self.listing.id}/description/")
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("JOBDATALAKE_API_KEY", response.json()["detail"])
+        mock_get_description.assert_not_called()
+
+
+class JobDataLakeDescriptionTests(TestCase):
+    @patch("listings.jobdatalake.urlopen")
+    def test_fetches_description_by_encoded_handle(self, mock_urlopen):
+        mock_urlopen.return_value = BytesIO(json.dumps({"description": "## Role"}).encode())
+
+        description = get_job_description("test-key", "job/with spaces")
+
+        self.assertEqual(description, "## Role")
+        request = mock_urlopen.call_args[0][0]
+        self.assertEqual(request.full_url, "https://api.jobdatalake.com/v1/jobs/job%2Fwith%20spaces")
+        self.assertEqual(request.get_header("X-api-key"), "test-key")
 
 
 class SavedJobsApiTests(ApiTestCase):
