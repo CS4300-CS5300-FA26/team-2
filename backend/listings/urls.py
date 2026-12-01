@@ -13,4 +13,6 @@ urlpatterns = [
     path("<int:listing_id>/status/", api.set_status),
     # Sprint 3 (US3.4): Create report
     path("<int:listing_id>/report/", api.report_listing),
+    # Sprint 4 (US4A): Get description
+    path("<int:listing_id>/description/", api.get_description),
 ]

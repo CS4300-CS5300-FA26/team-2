@@ -4,10 +4,20 @@
 .listings-list { list-style: none; margin: 16px 0; padding: 0; display: grid; gap: 12px; }
 .listings-error { color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 10px 12px; }
 
-.listing { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 16px 20px; }
+.listing { position: relative; display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 16px 20px; }
 .listing h3 { margin: 0 0 4px; }
 .listing p { margin: 0; opacity: 0.75; }
 .listing-actions { display: flex; align-items: center; gap: 8px; }
+.feed-listing { flex-wrap: wrap; row-gap: 4px; padding: 16px 8px 4px; }
+.feed-description-toggle { flex: 0 0 100%; }
+.description-caret-button { display: grid; place-items: center; width: 24px; height: 24px; padding: 2px; border: 0; border-radius: 50%; background: none; color: inherit; cursor: pointer; }
+.description-caret-button:hover { background: rgba(127, 127, 127, 0.18); }
+.description-caret-button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.description-caret-button svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; }
+.description-caret--open { transform: rotate(180deg); }
+.feed-job-description { flex: 0 0 100%; padding-top: 12px; border-top: 1px solid rgba(127, 127, 127, 0.3); overflow-wrap: anywhere; }
+.feed-job-description > :first-child { margin-top: 0; }
+.feed-job-description > :last-child { margin-bottom: 0; }
 
 .bookmark-button { background: none; border: none; color: inherit; cursor: pointer; padding: 8px; border-radius: 50%; }
 .bookmark-button:hover { background: rgba(127, 127, 127, 0.18); }
@@ -100,6 +110,9 @@
 
 /* Report button stuff */
 .report-button {background: none; border: none; color: inherit;}
+.report-cancel { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; background: none; color: inherit; font-size: 12px; line-height: 1; cursor: pointer; }
+.report-cancel:hover { background: rgba(127, 127, 127, 0.18); }
+.report-cancel:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .listing form.report-form { display: flex; align-items: center; gap: 16px; flex: 1; background: none; border: 0; border-radius: 0; box-shadow: none; padding: 0; }
 .report-reason-response { flex: 1; min-width: 0; }
 .report-reason-response fieldset { border: none; margin: 0; padding: 0; }

@@ -11,7 +11,7 @@ import json  # turns the API's JSON text into Python lists and dictionaries
 
 # these come with Python, so we don't need to install anything new
 from urllib.error import HTTPError, URLError  # errors that can happen when calling a website
-from urllib.parse import urlencode  # builds the "?q=...&per_page=..." part of the address
+from urllib.parse import quote, urlencode  # builds API paths and query strings
 from urllib.request import Request, urlopen  # sends the request and gets the reply
 
 from .models import Listing
@@ -95,6 +95,53 @@ def search_jobs(api_key, query, limit, country, job_function=""):
 
     # the jobs are in the "jobs" part of the reply
     return data["jobs"]
+
+
+# ------------------------------------------------------------
+# Ask JobDataLake for descriptions
+# I wish I could have just gotten this in search_jobs but jobdatalake has special needs for descriptions.
+# ------------------------------------------------------------
+def get_job_description(api_key, job_handle):
+    full_url = API_URL + "/" + quote(job_handle, safe="")
+    headers = {
+        "X-API-Key": api_key,
+        "User-Agent": "Pathfinder/1.0 (CS4300 student project)",
+    }
+
+    try:
+        with urlopen(Request(full_url, headers=headers), timeout=30) as response:
+            data = json.load(response)
+    except HTTPError as error:
+        match error.code:
+            case 401:
+                message = "JobDataLake says the API key is invalid. Check JOBDATALAKE_API_KEY."
+            case 402:
+                message = "JobDataLake account is out of credits."
+            case 404:
+                message = "JobDataLake could not find this job."
+            case 429:
+                message = "Too many requests to JobDataLake. Wait a moment and try again."
+            case _:
+                message = f"JobDataLake error {error.code}."
+        raise JobDataLakeError(message)
+    except URLError as error:
+        raise JobDataLakeError(f"Could not reach JobDataLake: {error.reason}")
+    except TimeoutError:
+        raise JobDataLakeError("JobDataLake took too long to answer. Try again later.")
+    except (UnicodeDecodeError, ValueError):
+        raise JobDataLakeError("JobDataLake sent back something we couldn't read.")
+
+    if not isinstance(data, dict):
+        raise JobDataLakeError("JobDataLake sent back a reply without a job description.")
+
+    job = data.get("job", data)
+    if not isinstance(job, dict):
+        raise JobDataLakeError("JobDataLake sent back a reply without a job description.")
+
+    description = job.get("description")
+    if not isinstance(description, str):
+        raise JobDataLakeError("JobDataLake sent back a reply without a job description.")
+    return description
 
 
 # ------------------------------------------------------------
