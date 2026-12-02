@@ -30,7 +30,7 @@ behave-django==2.0.0
 coverage==7.17.4
 django-storages[azure]==1.14.6
 azure-identity==1.27.0
-sentry-sdk[django]==2.75.0
+sentry-sdk[django]==3.0.1
 django-cors-headers==4.9.0
 flake8==7.5.0
 azure-communication-email==1.1.0
