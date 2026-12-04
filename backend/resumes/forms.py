@@ -1,5 +1,6 @@
 # Path helps us read the file extension, such as ".pdf"
 from pathlib import Path
+from zipfile import BadZipFile, ZipFile
 
 # Django form tools build and validate HTML forms
 from django import forms
@@ -59,8 +60,38 @@ class ResumeUploadForm(forms.ModelForm):
                 "Please upload a file smaller than 5 MB."
             )
 
+        if not self.has_expected_format(uploaded_file, extension):
+            raise ValidationError(
+                "The file contents do not match its extension. "
+                "Please upload a PDF, DOC, or DOCX resume."
+            )
+
         # Returning the file means it passed validation
         return uploaded_file
+
+    def has_expected_format(self, uploaded_file, extension):
+        try:
+            if extension == ".docx":
+                with ZipFile(uploaded_file) as archive:
+                    names = archive.namelist()
+                    return (
+                        "[Content_Types].xml" in names
+                        and "word/document.xml" in names
+                    )
+
+            header = uploaded_file.read(8)
+
+            if extension == ".pdf":
+                return header.startswith(b"%PDF-")
+
+            if extension == ".doc":
+                return header == bytes.fromhex("D0 CF 11 E0 A1 B1 1A E1")
+
+            return False
+        except (BadZipFile, OSError, UnicodeError):
+            return False
+        finally:
+            uploaded_file.seek(0)
 
 
 class ResumeFieldsForm(forms.ModelForm):

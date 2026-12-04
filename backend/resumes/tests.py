@@ -1,5 +1,7 @@
+from io import BytesIO
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
+from zipfile import ZipFile
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
@@ -241,6 +243,64 @@ class ResumeUploadTests(TestCase):
         listed = self.client.get(self.url).json()["results"]
         self.assertEqual([r["id"] for r in listed], [resume.id])
 
+    @override_settings(RESUME_MAX_FILES=1)
+    def test_user_cannot_upload_above_resume_limit(self):
+        self.sign_in()
+
+        first_response = self.post_upload(
+            "first-resume.pdf",
+            b"%PDF-1.4 first resume",
+            "application/pdf",
+        )
+        second_response = self.post_upload(
+            "second-resume.pdf",
+            b"%PDF-1.4 second resume",
+            "application/pdf",
+        )
+
+        self.assertEqual(first_response.status_code, 201)
+        self.assertEqual(second_response.status_code, 409)
+        self.assertEqual(Resume.objects.filter(owner=self.user).count(), 1)
+
+    @override_settings(RESUME_MAX_FILES=1)
+    def test_resume_limit_is_per_account(self):
+        other_user = self.create_user("other-upload-owner")
+        self.create_resume(owner=other_user)
+        self.sign_in()
+
+        response = self.post_upload(
+            "my-resume.pdf",
+            b"%PDF-1.4 my resume",
+            "application/pdf",
+        )
+
+        self.assertEqual(response.status_code, 201)
+
+    @override_settings(RESUME_MAX_FILES=1)
+    def test_user_can_replace_and_delete_at_resume_limit(self):
+        resume = self.create_resume()
+        self.sign_in()
+
+        replace_url = reverse("resumes:replace", args=[resume.id])
+        replacement = SimpleUploadedFile(
+            "replacement.pdf",
+            b"%PDF-1.4 replacement resume",
+            content_type="application/pdf",
+        )
+        replace_response = self.client.post(replace_url, {"file": replacement})
+        self.assertEqual(replace_response.status_code, 200)
+
+        delete_url = reverse("resumes:delete", args=[resume.id])
+        delete_response = self.client.delete(delete_url)
+        self.assertEqual(delete_response.status_code, 204)
+
+        upload_response = self.post_upload(
+            "new-resume.pdf",
+            b"%PDF-1.4 new resume",
+            "application/pdf",
+        )
+        self.assertEqual(upload_response.status_code, 201)
+
     def test_first_uploaded_resume_becomes_default(self):
         self.sign_in()
 
@@ -341,6 +401,65 @@ class ResumeUploadTests(TestCase):
 
         self.assertEqual(response.status_code, 401)
         self.assertFalse(resume.is_default)
+
+    def test_upload_checks_word_file_formats(self):
+        self.sign_in()
+
+        word_archive = BytesIO()
+        with ZipFile(word_archive, "w") as archive:
+            archive.writestr("[Content_Types].xml", "<Types />")
+            archive.writestr("word/document.xml", "<document />")
+
+        other_archive = BytesIO()
+        with ZipFile(other_archive, "w") as archive:
+            archive.writestr("notes.txt", "Plain text")
+
+        docx_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        legacy_header = bytes.fromhex("D0 CF 11 E0 A1 B1 1A E1")
+
+        cases = [
+            ("resume.docx", word_archive.getvalue(), docx_type, 201),
+            ("notes.docx", other_archive.getvalue(), docx_type, 400),
+            ("resume.doc", legacy_header + b"test data", "application/msword", 201),
+            ("notes.doc", b"Plain text", "application/msword", 400),
+        ]
+
+        for filename, contents, content_type, expected_status in cases:
+            with self.subTest(filename=filename):
+                response = self.post_upload(filename, contents, content_type)
+                self.assertEqual(response.status_code, expected_status)
+
+    def test_replacement_rejects_unexpected_file_format(self):
+        resume = self.create_resume()
+        original_name = resume.file.name
+        self.sign_in()
+
+        replace_url = reverse("resumes:replace", args=[resume.id])
+        replacement = SimpleUploadedFile(
+            "replacement.pdf",
+            b"This is plain text",
+            content_type="application/pdf",
+        )
+
+        response = self.client.post(replace_url, {"file": replacement})
+
+        self.assertEqual(response.status_code, 400)
+        resume.refresh_from_db()
+        self.assertEqual(resume.file.name, original_name)
+        self.assertTrue(resume.file.storage.exists(original_name))
+
+    def test_upload_rejects_text_named_as_pdf(self):
+        self.sign_in()
+
+        response = self.post_upload(
+            "resume.pdf",
+            b"This is plain text",
+            "application/pdf",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("file", response.json()["errors"])
+        self.assertFalse(Resume.objects.filter(owner=self.user).exists())
 
     def test_invalid_uploads_are_rejected_and_not_saved(self):
         self.sign_in()

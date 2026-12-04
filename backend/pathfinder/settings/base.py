@@ -86,6 +86,7 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
+RESUME_MAX_FILES = env.int("RESUME_MAX_FILES", default=10)
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
