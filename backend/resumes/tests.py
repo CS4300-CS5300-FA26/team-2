@@ -383,6 +383,51 @@ class ResumeUploadTests(TestCase):
             [],
         )
 
+    def test_user_can_download_their_resume(self):
+        resume = self.create_resume()
+        self.sign_in()
+
+        download_url = reverse(
+            "resumes:download",
+            args=[resume.id],
+        )
+
+        listed_resume = self.client.get(self.url).json()["results"][0]
+        self.assertEqual(listed_resume["url"], download_url)
+
+        response = self.client.get(listed_resume["url"])
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            b"".join(response.streaming_content),
+            b"%PDF-1.4 test file",
+        )
+        self.assertIn("attachment;", response["Content-Disposition"])
+
+    def test_download_requires_login(self):
+        resume = self.create_resume()
+        download_url = reverse(
+            "resumes:download",
+            args=[resume.id],
+        )
+
+        response = self.client.get(download_url)
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_user_cannot_download_another_users_resume(self):
+        other_user = self.create_user("other-download-owner")
+        resume = self.create_resume(owner=other_user)
+        self.sign_in()
+        download_url = reverse(
+            "resumes:download",
+            args=[resume.id],
+        )
+
+        response = self.client.get(download_url)
+
+        self.assertEqual(response.status_code, 404)
+
     def test_user_can_delete_their_resume(self):
         resume = self.create_resume()
 

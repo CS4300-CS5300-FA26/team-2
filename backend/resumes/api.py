@@ -4,8 +4,9 @@ from functools import wraps
 from pathlib import Path
 
 from django.db import transaction
-from django.http import HttpResponse, JsonResponse
-from django.views.decorators.http import require_http_methods, require_POST
+from django.http import FileResponse, HttpResponse, JsonResponse
+from django.urls import reverse
+from django.views.decorators.http import (require_GET, require_POST, require_http_methods)
 
 from .forms import ResumeUploadForm, ResumeFieldsForm
 from .models import Resume
@@ -30,13 +31,39 @@ def serialize(resume):
     return {
         "id": resume.id,
         "name": Path(resume.file.name).name,
-        "url": resume.file.url,
+        "url": reverse("resumes:download", args=[resume.id]),
         "uploaded_at": resume.uploaded_at.isoformat(),
         "is_default": resume.is_default,
         "skills": resume.skills,
         "experience": resume.experience,
         "education": resume.education,
     }
+
+
+@api_login_required
+@require_GET
+def download_resume(request, resume_id):
+    resume = Resume.objects.filter(
+        id=resume_id,
+        owner=request.user,
+    ).first()
+
+    if resume is None or not resume.file:
+        return JsonResponse({"detail": "Not found."}, status=404)
+
+    try:
+        stored_file = resume.file.storage.open(resume.file.name, "rb")
+    except FileNotFoundError:
+        return JsonResponse({"detail": "Not found."}, status=404)
+
+    response = FileResponse(
+        stored_file,
+        as_attachment=True,
+        filename=Path(resume.file.name).name,
+        content_type="application/octet-stream",
+    )
+    response["Cache-Control"] = "private, no-store"
+    return response
 
 
 @api_login_required

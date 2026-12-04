@@ -1,8 +1,6 @@
 from django.contrib import admin
 from django.urls import include, path
 from django.http import JsonResponse
-from django.conf import settings
-from django.conf.urls.static import static
 from django.middleware.csrf import get_token
 from django.views.decorators.csrf import ensure_csrf_cookie
 from pathfinder.health import healthz, livez
@@ -35,6 +33,3 @@ urlpatterns = [
     path("api/people/", people_search),
     path("api/", include("tracking.urls")),
 ]
-
-if settings.DEBUG:
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
