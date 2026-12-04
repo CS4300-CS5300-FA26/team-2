@@ -243,6 +243,64 @@ class ResumeUploadTests(TestCase):
         listed = self.client.get(self.url).json()["results"]
         self.assertEqual([r["id"] for r in listed], [resume.id])
 
+    @override_settings(RESUME_MAX_FILES=1)
+    def test_user_cannot_upload_above_resume_limit(self):
+        self.sign_in()
+
+        first_response = self.post_upload(
+            "first-resume.pdf",
+            b"%PDF-1.4 first resume",
+            "application/pdf",
+        )
+        second_response = self.post_upload(
+            "second-resume.pdf",
+            b"%PDF-1.4 second resume",
+            "application/pdf",
+        )
+
+        self.assertEqual(first_response.status_code, 201)
+        self.assertEqual(second_response.status_code, 409)
+        self.assertEqual(Resume.objects.filter(owner=self.user).count(), 1)
+
+    @override_settings(RESUME_MAX_FILES=1)
+    def test_resume_limit_is_per_account(self):
+        other_user = self.create_user("other-upload-owner")
+        self.create_resume(owner=other_user)
+        self.sign_in()
+
+        response = self.post_upload(
+            "my-resume.pdf",
+            b"%PDF-1.4 my resume",
+            "application/pdf",
+        )
+
+        self.assertEqual(response.status_code, 201)
+
+    @override_settings(RESUME_MAX_FILES=1)
+    def test_user_can_replace_and_delete_at_resume_limit(self):
+        resume = self.create_resume()
+        self.sign_in()
+
+        replace_url = reverse("resumes:replace", args=[resume.id])
+        replacement = SimpleUploadedFile(
+            "replacement.pdf",
+            b"%PDF-1.4 replacement resume",
+            content_type="application/pdf",
+        )
+        replace_response = self.client.post(replace_url, {"file": replacement})
+        self.assertEqual(replace_response.status_code, 200)
+
+        delete_url = reverse("resumes:delete", args=[resume.id])
+        delete_response = self.client.delete(delete_url)
+        self.assertEqual(delete_response.status_code, 204)
+
+        upload_response = self.post_upload(
+            "new-resume.pdf",
+            b"%PDF-1.4 new resume",
+            "application/pdf",
+        )
+        self.assertEqual(upload_response.status_code, 201)
+
     def test_first_uploaded_resume_becomes_default(self):
         self.sign_in()
 

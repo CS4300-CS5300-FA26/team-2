@@ -86,6 +86,7 @@ haven't finished signing up don't show.
 ### US2.1: Resume upload
 Logged-in users can upload a resume (PDF, DOC, or DOCX, up to 5 MB) at `/resumes/upload/`.
 Each user only sees their own uploads.
+Each account can save up to 10 resumes by default. Users at the limit can still replace or delete a resume. Set `RESUME_MAX_FILES` to change the limit.
 
 ### US2.2: AI resume feedback
 Logged-in users can request AI feedback for one of their uploaded resumes
