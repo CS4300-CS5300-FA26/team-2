@@ -4,12 +4,14 @@ from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from datetime import timedelta
+from django.utils import timezone
 from .services import (
     ResumeFeedbackError,
     create_file_data,
     get_resume_feedback,
 )
-from .models import Resume
+from .models import Resume, ResumeAIUsage
 
 
 MAX_RESUME_SIZE = 5 * 1024 * 1024
@@ -810,6 +812,73 @@ class ResumeUploadTests(TestCase):
         response = self.client.post(feedback_url)
 
         self.assertEqual(response.status_code, 401)
+
+    @override_settings(RESUME_AI_DAILY_LIMIT=1)
+    @patch("resumes.api.parse_resume_fields")
+    @patch("resumes.api.get_resume_feedback", return_value="Add more detail")
+    def test_feedback_and_parsing_share_daily_limit(
+        self,
+        feedback_function,
+        parse_function,
+    ):
+        resume = self.create_resume()
+        self.sign_in()
+
+        feedback_url = reverse("resumes:feedback", args=[resume.id])
+        parse_url = reverse("resumes:parse", args=[resume.id])
+
+        parse_function.return_value = {
+            "skills": "",
+            "experience": "",
+            "education": "",
+        }
+
+        feedback_response = self.client.post(feedback_url)
+        parse_response = self.client.post(parse_url)
+
+        self.assertEqual(feedback_response.status_code, 200)
+        self.assertEqual(parse_response.status_code, 429)
+        feedback_function.assert_called_once_with(resume)
+        parse_function.assert_not_called()
+
+    @override_settings(RESUME_AI_DAILY_LIMIT=1)
+    @patch("resumes.api.get_resume_feedback", return_value="Add more detail")
+    def test_daily_limit_is_per_account(self, feedback_function):
+        resume = self.create_resume()
+        second_resume = self.create_resume(filename="second-resume.pdf")
+        self.sign_in()
+
+        feedback_url = reverse("resumes:feedback", args=[resume.id])
+        second_url = reverse("resumes:feedback", args=[second_resume.id])
+
+        self.assertEqual(self.client.post(feedback_url).status_code, 200)
+        self.assertEqual(self.client.post(second_url).status_code, 429)
+        feedback_function.assert_called_once_with(resume)
+
+        other_user = self.create_user("other-ai-user")
+        other_resume = self.create_resume(owner=other_user)
+        self.client.force_login(other_user)
+
+        other_url = reverse("resumes:feedback", args=[other_resume.id])
+        self.assertEqual(self.client.post(other_url).status_code, 200)
+
+    @override_settings(RESUME_AI_DAILY_LIMIT=1)
+    @patch("resumes.api.get_resume_feedback", return_value="Add more detail")
+    def test_daily_limit_resets_next_day(self, feedback_function):
+        yesterday = timezone.now().date() - timedelta(days=1)
+        ResumeAIUsage.objects.create(
+            owner=self.user,
+            day=yesterday,
+            requests_used=1,
+        )
+        resume = self.create_resume()
+        self.sign_in()
+
+        feedback_url = reverse("resumes:feedback", args=[resume.id])
+        response = self.client.post(feedback_url)
+
+        self.assertEqual(response.status_code, 200)
+        feedback_function.assert_called_once_with(resume)
 
     @patch("resumes.api.get_resume_feedback")
     def test_user_receives_feedback_for_their_resume(

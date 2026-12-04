@@ -9,6 +9,7 @@ from django.urls import reverse
 from django.views.decorators.http import (require_GET, require_POST, require_http_methods)
 
 from .forms import ResumeUploadForm, ResumeFieldsForm
+from .limits import reserve_resume_ai_request
 from .models import Resume
 from .services import ResumeFeedbackError, get_resume_feedback, ResumeParseError, parse_resume_fields
 
@@ -25,6 +26,21 @@ def api_login_required(view):
         return view(request, *args, **kwargs)
 
     return wrapper
+
+
+def check_resume_ai_limit(user):
+    if reserve_resume_ai_request(user):
+        return None
+
+    return JsonResponse(
+        {
+            "detail": (
+                "Daily AI resume limit reached. "
+                "Try again after midnight UTC."
+            ),
+        },
+        status=429,
+    )
 
 
 def serialize(resume):
@@ -118,6 +134,10 @@ def parse_resume(request, resume_id):
             {"detail": "Not found."},
             status=404,
         )
+
+    limit_error = check_resume_ai_limit(request.user)
+    if limit_error is not None:
+        return limit_error
 
     try:
         fields = parse_resume_fields(resume)
@@ -313,6 +333,11 @@ def resume_feedback(request, resume_id):
     resume = Resume.objects.filter(id=resume_id, owner=request.user).first()
     if resume is None:
         return JsonResponse({"detail": "Not found."}, status=404)
+
+    limit_error = check_resume_ai_limit(request.user)
+    if limit_error is not None:
+        return limit_error
+
     try:
         feedback = get_resume_feedback(resume)
     except ResumeFeedbackError:
