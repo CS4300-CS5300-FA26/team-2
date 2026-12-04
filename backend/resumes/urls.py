@@ -8,6 +8,11 @@ app_name = "resumes"
 urlpatterns = [
     path("", api.resumes, name="upload"),
     path(
+        "<int:resume_id>/download/",
+        api.download_resume,
+        name="download",
+    ),
+    path(
         "<int:resume_id>/feedback/",
         api.resume_feedback,
         name="feedback",

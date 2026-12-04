@@ -96,6 +96,7 @@ Users can only request feedback for resumes they own
 Logged-in users can parse an uploaded resume into skills, experience, and education.
 Users can correct the parsed information and save their changes for that resume version.
 AI parsing requires the `OPENAI_API_KEY` environment variable.
+AI feedback and parsing share a limit of 10 requests per account per UTC day. Set `RESUME_AI_DAILY_LIMIT` to change it.
 
 ### US2.5: Default resume
 Logged-in users can upload multiple resumes and choose which one is their default.
