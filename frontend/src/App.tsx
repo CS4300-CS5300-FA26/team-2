@@ -54,7 +54,7 @@ function Layout() {
           <div className="nav-user">
             {user ? (
               <>
-                <span>{user.first_name || user.username}</span>
+                <NavLink to="/account" aria-label="Your account">{user.first_name || user.username}</NavLink>
                 <Button size="sm" onClick={signOut}>Log out</Button>
               </>
             ) : (

@@ -69,6 +69,8 @@ a:hover { color: var(--primary-hover); }
 .nav-links a:hover { background: var(--surface-2); color: var(--text); }
 .nav-links a[aria-current="page"] { background: var(--surface-2); color: var(--primary); }
 .nav-user { display: flex; align-items: center; gap: .75rem; font-size: .9rem; color: var(--muted); }
+.nav-user a:not(.btn) { color: inherit; font-weight: 600; text-decoration: none; }
+.nav-user a:not(.btn):hover, .nav-user a.active { text-decoration: underline; }
 
 /* card */
 .card, main form:not(.bare) {
