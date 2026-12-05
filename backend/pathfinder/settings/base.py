@@ -114,3 +114,6 @@ JOBDATALAKE_API_KEY = env("JOBDATALAKE_API_KEY", default="")
 # Shared secret for POST /api/internal/run-alerts/ (called hourly by the alerts-cron GitHub
 # workflow). Empty or an unresolved Key Vault reference means the endpoint is disabled.
 ALERTS_CRON_TOKEN = env("ALERTS_CRON_TOKEN", default="")
+
+# Public site address, used for links inside emails (alert matches, confirmations).
+SITE_URL = env("SITE_URL", default="https://path-finders.app").rstrip("/")
