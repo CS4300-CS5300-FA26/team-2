@@ -78,11 +78,27 @@ class RunAlertMatchingTests(TestCase):
         call_command("run_alert_matching")
         self.assertEqual(Notification.objects.filter(alert=alert, listing=old_listing).count(), 1)
 
-    def test_location_only_alert_matches_nothing_until_location_matching_lands(self):
-        Alert.objects.create(user=self.user, location="Denver")  # no keywords
-        Listing.objects.create(title="Backend Intern", company="Acme")
+    def test_location_only_alert_matches_listing_location(self):
+        alert = Alert.objects.create(user=self.user, location="Denver")  # no keywords
+        match = Listing.objects.create(title="Backend Intern", company="Acme", location="Denver, CO; Remote")
+        Listing.objects.create(title="Backend Intern", company="Acme", location="Austin, TX")
         call_command("run_alert_matching")
-        self.assertEqual(Notification.objects.count(), 0)
+        self.assertEqual(list(Notification.objects.filter(alert=alert).values_list("listing", flat=True)), [match.id])
+
+    def test_keywords_and_location_must_both_match(self):
+        alert = Alert.objects.create(user=self.user, keywords="backend", location="Denver")
+        both = Listing.objects.create(title="Backend Intern", company="Acme", location="Denver, CO")
+        Listing.objects.create(title="Backend Intern", company="Acme", location="Austin, TX")
+        Listing.objects.create(title="Designer", company="Acme", location="Denver, CO")
+        call_command("run_alert_matching")
+        self.assertEqual(list(Notification.objects.filter(alert=alert).values_list("listing", flat=True)), [both.id])
+
+    def test_job_type_matches_title_or_remote_type(self):
+        alert = Alert.objects.create(user=self.user, job_type="intern")
+        by_title = Listing.objects.create(title="Backend Intern", company="Acme")
+        Listing.objects.create(title="Backend Engineer", company="Acme")
+        call_command("run_alert_matching")
+        self.assertEqual(list(Notification.objects.filter(alert=alert).values_list("listing", flat=True)), [by_title.id])
 
 
 class InstantEmailTests(TestCase):
@@ -170,3 +186,37 @@ class DailyDigestTests(TestCase):
             call_command("run_alert_matching")
         self.assertEqual(len(mail.outbox), 1)
         self.assertEqual(Notification.objects.filter(emailed_at__isnull=False).count(), 2)
+
+
+class AlertEmailContentTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="h", password="pw", email="h@example.com")
+
+    def test_email_lists_location_apply_link_and_site_links(self):
+        from django.core import mail
+
+        Alert.objects.create(user=self.user, keywords="backend", notify_method=Alert.NotifyMethod.EMAIL)
+        Listing.objects.create(
+            title="Backend Intern", company="Acme", location="Denver, CO",
+            remote_type="hybrid", apply_url="https://acme.example/apply",
+        )
+        call_command("run_alert_matching")
+        message = mail.outbox[0]
+        self.assertIn("backend", message.subject)
+        for text in (message.body, message.alternatives[0][0]):
+            self.assertIn("Backend Intern", text)
+            self.assertIn("Acme", text)
+            self.assertIn("Denver, CO", text)
+            self.assertIn("https://acme.example/apply", text)
+            self.assertIn("/notifications", text)
+        self.assertEqual(message.alternatives[0][1], "text/html")
+
+    def test_html_escapes_listing_text(self):
+        from django.core import mail
+
+        Alert.objects.create(user=self.user, keywords="backend", notify_method=Alert.NotifyMethod.EMAIL)
+        Listing.objects.create(title="Backend <script>x</script>", company="Acme")
+        call_command("run_alert_matching")
+        html = mail.outbox[0].alternatives[0][0]
+        self.assertNotIn("<script>", html)
+        self.assertIn("&lt;script&gt;", html)

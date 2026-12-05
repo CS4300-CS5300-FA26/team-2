@@ -1,4 +1,5 @@
 import hmac
+import logging
 
 from django.conf import settings
 from django.core.management import call_command
@@ -8,8 +9,13 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from rest_framework import viewsets
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 
+from django.utils import timezone
+
+from tracking.management.commands.run_alert_matching import process_alert, send_alert_created_email
 from tracking.models import Alert, Notification
 from tracking.serializers import AlertSerializer, NotificationSerializer
+
+logger = logging.getLogger(__name__)
 
 
 # The Alerts page loads this list before any create/edit/delete, so setting the
@@ -22,7 +28,15 @@ class AlertViewSet(viewsets.ModelViewSet):
         return Alert.objects.filter(user=self.request.user)
 
     def perform_create(self, serializer):
-        serializer.save(user=self.request.user)
+        alert = serializer.save(user=self.request.user)
+        # Act right away so the user sees it work: match existing listings now, and for
+        # email alerts confirm by email. Email trouble must never fail the create.
+        try:
+            if alert.notify_method == Alert.NotifyMethod.EMAIL:
+                send_alert_created_email(alert)
+            process_alert(alert, timezone.now())
+        except Exception:
+            logger.exception("Post-create alert processing failed for alert id=%s", alert.id)
 
 
 class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
