@@ -424,3 +424,64 @@ class UsernameAndRealNameTests(TestCase):
         self.assertEqual(self.search("ada").status_code, 401)
         self.post("signup", {"username": "new", "password1": PW, "password2": PW})
         self.assertEqual(self.search("ada").status_code, 403)
+
+
+class AccountUpdateTests(TestCase):
+    """A finished account can view and edit its profile; a new email must be verified again."""
+
+    def post(self, data):
+        return self.client.post("/api/auth/account", data, content_type="application/json")
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="acct", password=PW, first_name="Ada", last_name="L", email="ada@example.com"
+        )
+        self.client.login(username="acct", password=PW)  # no EmailVerification row = verified
+
+    def test_needs_login(self):
+        self.client.logout()
+        self.assertEqual(self.post({}).status_code, 401)
+
+    def test_name_change_saves_without_new_code(self):
+        response = self.post({"first_name": "Ada", "last_name": "Lovelace", "email": "ada@example.com"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(User.objects.get(username="acct").last_name, "Lovelace")
+        self.assertTrue(response.json()["user"]["email_verified"])
+        self.assertEqual(len(mail.outbox), 0)
+
+    @override_settings(EMAIL_VERIFICATION=True)
+    def test_new_email_is_saved_and_needs_a_code(self):
+        response = self.post({"first_name": "Ada", "last_name": "L", "email": "new@example.com"})
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()["user"]["email_verified"])
+        self.assertEqual(User.objects.get(username="acct").email, "new@example.com")
+        self.assertEqual(mail.outbox[-1].to, ["new@example.com"])
+        code = EmailVerification.objects.get(user=self.user).code
+        self.assertEqual(self.client.post("/api/auth/signup/verify", {"code": code}, content_type="application/json").status_code, 200)
+        self.assertTrue(self.client.get("/api/auth/me").json()["user"]["email_verified"])
+
+    @override_settings(EMAIL_VERIFICATION=False)
+    def test_new_email_without_email_server_is_just_saved(self):
+        response = self.post({"first_name": "Ada", "last_name": "L", "email": "new@example.com"})
+        self.assertTrue(response.json()["user"]["email_verified"])
+        self.assertFalse(EmailVerification.objects.filter(user=self.user).exists())
+
+    def test_duplicate_email_is_refused(self):
+        User.objects.create_user(username="other", password=PW, email="taken@example.com")
+        response = self.post({"first_name": "Ada", "last_name": "L", "email": "TAKEN@example.com"})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("already exists", response.json()["errors"]["email"][0])
+        self.assertEqual(User.objects.get(username="acct").email, "ada@example.com")
+
+    def test_blank_email_and_names_are_refused(self):
+        response = self.post({"first_name": "", "last_name": "", "email": ""})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(User.objects.get(username="acct").email, "ada@example.com")
+
+    @override_settings(EMAIL_VERIFICATION=True)
+    def test_second_email_change_within_a_minute_is_refused(self):
+        self.post({"first_name": "Ada", "last_name": "L", "email": "one@example.com"})
+        response = self.post({"first_name": "Ada", "last_name": "L", "email": "two@example.com"})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Wait a minute", response.json()["errors"]["email"][0])
+        self.assertEqual(User.objects.get(username="acct").email, "one@example.com")
