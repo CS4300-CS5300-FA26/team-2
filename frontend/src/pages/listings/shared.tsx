@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
 // Sprint 3: created_at is when the note was written, like "2026-11-09T19:10:00+00:00"
 export type Note = { id: number; text: string; created_at: string };
@@ -102,37 +102,32 @@ const REMOTE_LABELS: Record<string, string> = {
   on_site: "On-site",
 };
 
-// Sprint 3: shows a job's location, remote type, and an Apply link.
-// Example: "Denver, CO · Hybrid  Apply"
-// Listings added by hand in admin don't have these, so it shows nothing for them.
+// Shows a job's location, remote type, and an Apply button.
+// Example: "Denver, CO · Hybrid  [Apply]"
+// Apply is always there. It opens /apply/<id> in a new tab, which checks the job's link and
+// sends you to the employer, or shows a broken-link page if the link is missing or dead.
 export function JobDetails({ listing }: { listing: Listing }) {
-  // pull the three fields we need out of the listing
-  const { location, remote_type, apply_url } = listing;
+  const { location, remote_type } = listing;
 
   // "hybrid" -> "Hybrid" (undefined if there's no remote type)
   const remote = REMOTE_LABELS[remote_type];
 
-  // put location and remote type together with a dot between them,
-  // skipping any that are empty
+  // put location and remote type together with a dot between them, skipping empty ones
   const place = [location, remote].filter(Boolean).join(" · ");
-
-  // nothing to show? then show nothing at all
-  if (!place && !apply_url) {
-    return null;
-  }
 
   return (
     <p className="job-details">
       {place}
-      {/* only show the Apply link if the job has one */}
-      {apply_url && (
-        <>
-          {" "}
-          {/* target="_blank" opens a new tab; rel="noopener noreferrer" keeps that tab
-              from being able to control our page (a safety rule for outside links) */}
-          <a href={apply_url} target="_blank" rel="noopener noreferrer">Apply</a>
-        </>
-      )}
+      {/* target="_blank" opens a new tab; rel="noopener noreferrer" is the safety rule for it */}
+      <Link
+        to={`/apply/${listing.id}`}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="btn btn-sm btn-primary apply-button"
+        aria-label={`Apply to ${listing.title} at ${listing.company} (opens in a new tab)`}
+      >
+        Apply
+      </Link>
     </p>
   );
 }

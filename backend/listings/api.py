@@ -11,6 +11,7 @@ from django.db.models import F
 from django.db import transaction  # PR review: for the note lock
 
 from .models import Bookmark, Listing, Note, Report
+from .apply_check import check_apply_url
 from .jobdatalake import JobDataLakeError, get_job_description
 
 from django.utils import timezone   # So that reports record when they were made
@@ -281,3 +282,18 @@ def get_description(request, listing_id):
     # Save the description in the listing
     listing.save(update_fields=["description"])
     return JsonResponse({"description": listing.description})
+
+
+# The Apply button opens the app's /apply/<id> page, which asks this first: does the job's
+# link work? The page then sends the person to the employer, or shows a broken-link page.
+@api_login_required
+@require_http_methods(["GET"])
+def apply_check_view(request, listing_id):
+    listing = get_object_or_404(Listing, id=listing_id)
+    status = check_apply_url(listing.apply_url)
+    return JsonResponse({
+        "status": status,  # "ok", "broken" or "missing"
+        "url": listing.apply_url if status != "missing" else "",
+        "title": listing.title,
+        "company": listing.company,
+    })
