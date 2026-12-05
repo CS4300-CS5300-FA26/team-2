@@ -3,6 +3,8 @@ from accounts.api import is_profile_complete
 from functools import wraps
 from pathlib import Path
 
+from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.http import FileResponse, HttpResponse, JsonResponse
 from django.urls import reverse
@@ -183,10 +185,30 @@ def resumes(request):
                 },
                 status=400,
             )
-        resume = form.save(commit=False)
-        resume.owner = request.user  # never trust the client for ownership
-        resume.is_default = not request.user.resumes.exists()
-        resume.save()
+
+        with transaction.atomic():
+            owner = get_user_model().objects.select_for_update().get(
+                pk=request.user.pk,
+            )
+            resume_count = owner.resumes.count()
+            max_resumes = settings.RESUME_MAX_FILES
+
+            if resume_count >= max_resumes:
+                return JsonResponse(
+                    {
+                        "detail": (
+                            f"You can save up to {max_resumes} resumes. "
+                            "Replace or delete one before uploading another."
+                        ),
+                    },
+                    status=409,
+                )
+
+            resume = form.save(commit=False)
+            resume.owner = owner  # never trust the client for ownership
+            resume.is_default = resume_count == 0
+            resume.save()
+
         return JsonResponse(serialize(resume), status=201)
 
     items = request.user.resumes.order_by("-uploaded_at")
