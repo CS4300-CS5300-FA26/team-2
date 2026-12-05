@@ -142,3 +142,51 @@ class NotificationAPITests(APITestCase):
         self.client.force_authenticate(None)
         response = self.client.get("/api/notifications/")
         self.assertIn(response.status_code, (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN))
+
+
+class AlertCreateFlowTests(APITestCase):
+    """Creating an alert acts right away: matches existing listings and confirms by email."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="flow", password="pw", email="flow@example.com")
+        self.client.force_authenticate(self.user)
+
+    def test_create_matches_existing_listings_immediately(self):
+        listing = Listing.objects.create(title="Backend Intern", company="Acme")
+        response = self.client.post("/api/alerts/", {"keywords": "backend"}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Notification.objects.get().listing, listing)
+
+    def test_email_alert_sends_confirmation_and_matches(self):
+        from django.core import mail
+
+        Listing.objects.create(title="Backend Intern", company="Acme")
+        self.client.post("/api/alerts/", {"keywords": "backend", "notify_method": "email"}, format="json")
+        subjects = [m.subject for m in mail.outbox]
+        self.assertTrue(any("alert is on" in s.lower() for s in subjects), subjects)
+        self.assertTrue(any("new job" in s.lower() for s in subjects), subjects)
+        self.assertTrue(all(m.to == ["flow@example.com"] for m in mail.outbox))
+
+    def test_in_app_alert_sends_no_email(self):
+        from django.core import mail
+
+        self.client.post("/api/alerts/", {"keywords": "backend"}, format="json")
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_email_problems_never_fail_the_create(self):
+        from unittest.mock import patch
+
+        Listing.objects.create(title="Backend Intern", company="Acme")
+        with patch("tracking.management.commands.run_alert_matching.send_mail", side_effect=RuntimeError("down")):
+            response = self.client.post("/api/alerts/", {"keywords": "backend", "notify_method": "email"}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Alert.objects.count(), 1)
+
+    def test_user_without_email_gets_no_confirmation_but_alert_still_created(self):
+        from django.core import mail
+
+        self.user.email = ""
+        self.user.save()
+        response = self.client.post("/api/alerts/", {"keywords": "backend", "notify_method": "email"}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(len(mail.outbox), 0)

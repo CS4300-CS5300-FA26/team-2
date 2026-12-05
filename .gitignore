@@ -58,3 +58,6 @@ terraform.rc
 
 # Coverage results (made by running coverage)
 .coverage
+
+# local deploy zips (never commit)
+*-deploy.zip
