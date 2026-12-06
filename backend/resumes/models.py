@@ -39,3 +39,20 @@ class Resume(models.Model):
         Gives the resume a readable name in Django's admin area.
         """
         return f"Resume uploaded by {self.owner}"
+
+
+class ResumeAIUsage(models.Model):
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+    )
+    day = models.DateField()
+    requests_used = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["owner", "day"],
+                name="unique_resume_ai_usage_per_owner_day",
+            ),
+        ]

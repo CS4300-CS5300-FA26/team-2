@@ -3,11 +3,15 @@ from accounts.api import is_profile_complete
 from functools import wraps
 from pathlib import Path
 
+from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.db import transaction
-from django.http import HttpResponse, JsonResponse
-from django.views.decorators.http import require_http_methods, require_POST
+from django.http import FileResponse, HttpResponse, JsonResponse
+from django.urls import reverse
+from django.views.decorators.http import (require_GET, require_POST, require_http_methods)
 
 from .forms import ResumeUploadForm, ResumeFieldsForm
+from .limits import reserve_resume_ai_request
 from .models import Resume
 from .services import ResumeFeedbackError, get_resume_feedback, ResumeParseError, parse_resume_fields
 
@@ -26,17 +30,58 @@ def api_login_required(view):
     return wrapper
 
 
+def check_resume_ai_limit(user):
+    if reserve_resume_ai_request(user):
+        return None
+
+    return JsonResponse(
+        {
+            "detail": (
+                "Daily AI resume limit reached. "
+                "Try again after midnight UTC."
+            ),
+        },
+        status=429,
+    )
+
+
 def serialize(resume):
     return {
         "id": resume.id,
         "name": Path(resume.file.name).name,
-        "url": resume.file.url,
+        "url": reverse("resumes:download", args=[resume.id]),
         "uploaded_at": resume.uploaded_at.isoformat(),
         "is_default": resume.is_default,
         "skills": resume.skills,
         "experience": resume.experience,
         "education": resume.education,
     }
+
+
+@api_login_required
+@require_GET
+def download_resume(request, resume_id):
+    resume = Resume.objects.filter(
+        id=resume_id,
+        owner=request.user,
+    ).first()
+
+    if resume is None or not resume.file:
+        return JsonResponse({"detail": "Not found."}, status=404)
+
+    try:
+        stored_file = resume.file.storage.open(resume.file.name, "rb")
+    except FileNotFoundError:
+        return JsonResponse({"detail": "Not found."}, status=404)
+
+    response = FileResponse(
+        stored_file,
+        as_attachment=True,
+        filename=Path(resume.file.name).name,
+        content_type="application/octet-stream",
+    )
+    response["Cache-Control"] = "private, no-store"
+    return response
 
 
 @api_login_required
@@ -92,6 +137,10 @@ def parse_resume(request, resume_id):
             status=404,
         )
 
+    limit_error = check_resume_ai_limit(request.user)
+    if limit_error is not None:
+        return limit_error
+
     try:
         fields = parse_resume_fields(resume)
     except ResumeParseError:
@@ -136,10 +185,30 @@ def resumes(request):
                 },
                 status=400,
             )
-        resume = form.save(commit=False)
-        resume.owner = request.user  # never trust the client for ownership
-        resume.is_default = not request.user.resumes.exists()
-        resume.save()
+
+        with transaction.atomic():
+            owner = get_user_model().objects.select_for_update().get(
+                pk=request.user.pk,
+            )
+            resume_count = owner.resumes.count()
+            max_resumes = settings.RESUME_MAX_FILES
+
+            if resume_count >= max_resumes:
+                return JsonResponse(
+                    {
+                        "detail": (
+                            f"You can save up to {max_resumes} resumes. "
+                            "Replace or delete one before uploading another."
+                        ),
+                    },
+                    status=409,
+                )
+
+            resume = form.save(commit=False)
+            resume.owner = owner  # never trust the client for ownership
+            resume.is_default = resume_count == 0
+            resume.save()
+
         return JsonResponse(serialize(resume), status=201)
 
     items = request.user.resumes.order_by("-uploaded_at")
@@ -286,6 +355,11 @@ def resume_feedback(request, resume_id):
     resume = Resume.objects.filter(id=resume_id, owner=request.user).first()
     if resume is None:
         return JsonResponse({"detail": "Not found."}, status=404)
+
+    limit_error = check_resume_ai_limit(request.user)
+    if limit_error is not None:
+        return limit_error
+
     try:
         feedback = get_resume_feedback(resume)
     except ResumeFeedbackError:

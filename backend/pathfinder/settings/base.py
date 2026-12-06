@@ -86,6 +86,7 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
+RESUME_MAX_FILES = env.int("RESUME_MAX_FILES", default=10)
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
@@ -106,6 +107,8 @@ LOGIN_REDIRECT_URL = "/feed"
 # US1.3: new users must enter an emailed code before using the site.
 # prod.py turns this off when no SMTP server is set, so nobody gets stuck on step 3.
 EMAIL_VERIFICATION = True
+
+RESUME_AI_DAILY_LIMIT = env.int("RESUME_AI_DAILY_LIMIT", default=10)
 
 # Sprint 3: key for the JobDataLake job API (python manage.py import_jobs).
 # Put it in backend/.env locally and in Azure's app settings. Never commit it.
