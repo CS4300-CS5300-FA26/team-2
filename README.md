@@ -93,6 +93,10 @@ Logged-in users can request AI feedback for one of their uploaded resumes
 The feedback page provides simple suggestions about what could be improved
 Users can only request feedback for resumes they own
 
+### US2.3: Resume job matching
+In the Job Feed, choose **Resume match** to rank jobs by how many of your saved skills appear in their titles or descriptions.
+The sort uses your default resume, or your newest resume if you haven't set a default. Use **Parse and edit** to update your skills.
+
 ### US2.4: Editable resume fields
 Logged-in users can parse an uploaded resume into skills, experience, and education.
 Users can correct the parsed information and save their changes for that resume version.
