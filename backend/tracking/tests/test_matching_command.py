@@ -105,7 +105,7 @@ class InstantEmailTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(username="f", password="pw", email="f@example.com")
 
-    def test_instant_email_alert_sends_one_email_per_match(self):
+    def test_instant_email_alert_sends_one_email_for_one_match(self):
         from django.core import mail
 
         Alert.objects.create(
@@ -220,3 +220,196 @@ class AlertEmailContentTests(TestCase):
         html = mail.outbox[0].alternatives[0][0]
         self.assertNotIn("<script>", html)
         self.assertIn("&lt;script&gt;", html)
+
+
+class OneEmailForManyMatchesTests(TestCase):
+    """PR #131 review (Nicole): 20 matches must be ONE email, not 20."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="m", password="pw", email="m@example.com")
+        self.alert = Alert.objects.create(user=self.user, keywords="backend", notify_method=Alert.NotifyMethod.EMAIL)
+
+    def test_all_instant_matches_go_in_one_email(self):
+        from django.core import mail
+
+        for i in range(20):
+            Listing.objects.create(title=f"Backend Engineer {i}", company="Acme")
+        call_command("run_alert_matching")
+        self.assertEqual(len(mail.outbox), 1)
+        for i in range(20):
+            self.assertIn(f"Backend Engineer {i}", mail.outbox[0].body)
+        self.assertIn("20 new jobs", mail.outbox[0].subject)
+        self.assertEqual(Notification.objects.filter(emailed_at__isnull=False).count(), 20)
+        call_command("run_alert_matching")  # nothing new: nothing more sent
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_very_long_lists_are_capped_but_all_are_marked_sent(self):
+        from django.core import mail
+
+        for i in range(60):
+            Listing.objects.create(title=f"Backend Engineer {i}", company="Acme")
+        call_command("run_alert_matching")
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("and 35 more", mail.outbox[0].body)
+        self.assertEqual(Notification.objects.filter(emailed_at__isnull=False).count(), 60)
+
+    def test_failed_send_keeps_every_match_for_retry(self):
+        from unittest.mock import patch
+
+        for i in range(3):
+            Listing.objects.create(title=f"Backend Engineer {i}", company="Acme")
+        with patch("tracking.management.commands.run_alert_matching.send_mail", side_effect=RuntimeError("down")):
+            call_command("run_alert_matching")
+        self.assertEqual(Notification.objects.filter(emailed_at__isnull=True).count(), 3)
+
+    def test_user_without_email_gets_notifications_but_no_send_attempt(self):
+        from unittest.mock import patch
+
+        self.user.email = ""
+        self.user.save()
+        Listing.objects.create(title="Backend Engineer", company="Acme")
+        with patch("tracking.management.commands.run_alert_matching.send_mail") as send:
+            call_command("run_alert_matching")
+        send.assert_not_called()
+        self.assertEqual(Notification.objects.count(), 1)
+
+
+class EmailSafetyTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="s", password="pw", email="s@example.com")
+
+    def test_only_http_and_https_apply_links_are_rendered(self):
+        from django.core import mail
+
+        Alert.objects.create(user=self.user, keywords="backend", notify_method=Alert.NotifyMethod.EMAIL)
+        Listing.objects.create(title="Backend Bad", company="Acme", apply_url="javascript:alert(1)")
+        Listing.objects.create(title="Backend Good", company="Acme", apply_url="https://acme.example/apply")
+        call_command("run_alert_matching")
+        message = mail.outbox[0]
+        html = message.alternatives[0][0]
+        for text in (message.body, html):
+            self.assertNotIn("javascript:", text)
+            self.assertIn("Backend Bad", text)  # the job is still listed, just without a link
+            self.assertIn("https://acme.example/apply", text)
+
+    def test_newlines_in_alert_text_cannot_break_the_subject(self):
+        from django.core import mail
+
+        Alert.objects.create(
+            user=self.user, keywords="backend\r\nBcc: x@evil.example", notify_method=Alert.NotifyMethod.EMAIL
+        )
+        Listing.objects.create(title="Backend\r\nBcc: x@evil.example Engineer", company="Acme")
+        call_command("run_alert_matching")
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertNotIn("\n", mail.outbox[0].subject)
+        self.assertNotIn("\r", mail.outbox[0].subject)
+
+    def test_long_alert_text_is_trimmed_in_the_subject(self):
+        from django.core import mail
+
+        long_text = "backend " + "x" * 190
+        Alert.objects.create(user=self.user, keywords=long_text, notify_method=Alert.NotifyMethod.EMAIL)
+        Listing.objects.create(title=long_text, company="Acme")
+        call_command("run_alert_matching")
+        self.assertLess(len(mail.outbox[0].subject), 200)
+
+
+class DigestTimingTests(TestCase):
+    """PR #131 review: digests respect the minute, never fire early, never send twice."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="d", password="pw", email="d@example.com")
+        from datetime import time
+
+        self.alert = Alert.objects.create(
+            user=self.user, keywords="backend", notify_method=Alert.NotifyMethod.EMAIL,
+            frequency=Alert.Frequency.DAILY, digest_time=time(9, 30),
+        )
+        Listing.objects.create(title="Backend Engineer", company="Acme")
+
+    def _run_at(self, hour, minute=0):
+        from unittest.mock import patch
+
+        frozen = timezone.now().replace(hour=hour, minute=minute, second=0, microsecond=0)
+        with patch("tracking.management.commands.run_alert_matching.timezone.now", return_value=frozen):
+            call_command("run_alert_matching")
+
+    def test_not_sent_before_the_digest_time(self):
+        from django.core import mail
+
+        self._run_at(9, 0)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_sent_by_the_first_hourly_run_after_the_digest_time(self):
+        from django.core import mail
+
+        self._run_at(10, 0)  # cron runs on the hour; 09:30 is due, so the 10:00 run sends it
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_not_sent_again_in_the_same_window(self):
+        from django.core import mail
+
+        self._run_at(9, 30)
+        self._run_at(9, 45)
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_not_sent_long_after_the_digest_time(self):
+        from django.core import mail
+
+        self._run_at(12, 0)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_digest_time_just_before_midnight_is_sent_by_the_midnight_run(self):
+        from datetime import time
+
+        from django.core import mail
+
+        self.alert.digest_time = time(23, 30)
+        self.alert.save()
+        self._run_at(0, 0)
+        self.assertEqual(len(mail.outbox), 1)
+
+
+class NoDuplicateEmailsTests(TestCase):
+    """Two overlapping runs (e.g. the cron call is retried while the first is still sending) must not
+    email the same matches twice."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="n", password="pw", email="n@example.com")
+        self.alert = Alert.objects.create(user=self.user, keywords="backend", notify_method=Alert.NotifyMethod.EMAIL)
+        for i in range(3):
+            Listing.objects.create(title=f"Backend Engineer {i}", company="Acme")
+
+    def test_a_second_run_during_the_first_send_sends_nothing(self):
+        from datetime import timedelta
+        from unittest.mock import patch
+
+        from django.core import mail
+
+        from tracking.management.commands import run_alert_matching as cmd
+
+        real_send_mail = cmd.send_mail
+        calls = []
+
+        def send_and_overlap(*args, **kwargs):
+            if not calls:  # while the first run is "sending", a retried run starts
+                calls.append(1)
+                cmd.process_alert(self.alert, timezone.now() + timedelta(seconds=1))
+            return real_send_mail(*args, **kwargs)
+
+        with patch.object(cmd, "send_mail", side_effect=send_and_overlap):
+            call_command("run_alert_matching")
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(Notification.objects.filter(emailed_at__isnull=False).count(), 3)
+
+    def test_failed_send_releases_the_claim_so_the_next_run_retries(self):
+        from unittest.mock import patch
+
+        from django.core import mail
+
+        with patch("tracking.management.commands.run_alert_matching.send_mail", side_effect=RuntimeError("down")):
+            call_command("run_alert_matching")
+        self.assertEqual(Notification.objects.filter(emailed_at__isnull=False).count(), 0)
+        call_command("run_alert_matching")
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(Notification.objects.filter(emailed_at__isnull=False).count(), 3)
