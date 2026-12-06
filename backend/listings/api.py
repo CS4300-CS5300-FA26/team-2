@@ -10,6 +10,7 @@ from django.views.decorators.http import require_http_methods
 from django.db.models import F
 from django.db import transaction  # PR review: for the note lock
 
+from resumes.matching import get_resume_skills, rank_listings_by_skills
 from .models import Bookmark, Listing, Note, Report
 from .jobdatalake import JobDataLakeError, get_job_description
 
@@ -88,8 +89,9 @@ SORT_FIELDS = {
 def feed(request):
     # Get sort w/ date-desc being default
     sort_by = request.GET.get("sort_by", "date-desc")
-    if sort_by not in SORT_FIELDS:
+    if sort_by not in SORT_FIELDS and sort_by != "resume-match":
         return JsonResponse({"detail": "Invalid sort_by."}, status=400)
+
     listings = Listing.objects.select_related("score").exclude(
         reports__user=request.user.get_username()
     )
@@ -106,12 +108,36 @@ def feed(request):
         # Prevent unscored from not appearing when not filtered
         if not (min_score == 0 and max_score == 100):
             listings = listings.filter(score__score__gte=min_score, score__score__lte=max_score)
+
     location = request.GET.get("location", "").strip()
     if location:
         listings = listings.filter(location__icontains=location)
 
     # Order listings by the sort fields
-    listings = listings.order_by(SORT_FIELDS[sort_by])
+    if sort_by == "resume-match":
+        resume = request.user.resumes.order_by(
+            "-is_default", "-uploaded_at", "-id"
+        ).first()
+
+        if resume is None:
+            return JsonResponse(
+                {"detail": "Upload a resume before sorting by resume match."},
+                status=400,
+            )
+
+        skills = get_resume_skills(resume.skills)
+        if not skills:
+            return JsonResponse(
+                {"detail": "Parse your resume or add skills before sorting by resume match."},
+                status=400,
+            )
+
+        listings = rank_listings_by_skills(
+            listings.order_by("-created_at", "-id"),
+            skills,
+        )
+    else:
+        listings = listings.order_by(SORT_FIELDS[sort_by])
 
     saved_ids = set(Bookmark.objects.filter(user=request.user).values_list("listing_id", flat=True))
     return JsonResponse({"listings": [_listing(listing, listing.id in saved_ids) for listing in listings]})
