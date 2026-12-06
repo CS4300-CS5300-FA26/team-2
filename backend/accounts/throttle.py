@@ -13,17 +13,16 @@ def _key(scope, ident):
     return f"throttle:{scope}:{hashlib.sha256(str(ident).lower().encode()).hexdigest()}"
 
 
-def is_limited(scope, ident, limit):
-    return cache.get(_key(scope, ident), 0) >= limit
-
-
 def hit(scope, ident, window):
+    """Count one use and return the new total for the window. incr is atomic, so concurrent
+    callers each get a distinct number: allow a call only if the returned count is <= the limit."""
     key = _key(scope, ident)
     cache.add(key, 0, window)  # starts the window only if there isn't one running
     try:
-        cache.incr(key)
+        return cache.incr(key)
     except ValueError:  # expired between add and incr
         cache.set(key, 1, window)
+        return 1
 
 
 def reset(scope, ident):

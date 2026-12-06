@@ -7,6 +7,8 @@
 #   - Each request costs 1 credit, and can return up to 100 jobs
 #   - It sends back JSON like: {"found": 3800, "jobs": [ {...}, {...} ]}
 
+import re
+from html.parser import HTMLParser
 import json  # turns the API's JSON text into Python lists and dictionaries
 
 # these come with Python, so we don't need to install anything new
@@ -98,6 +100,61 @@ def search_jobs(api_key, query, limit, country, job_function=""):
 
 
 # ------------------------------------------------------------
+class _HtmlToMarkdown(HTMLParser):
+    """JobDataLake sends descriptions as HTML; the feed renders Markdown. Keep structure, drop markup."""
+    BLOCKS = {"p", "div", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "tr"}
+    HEADINGS = {"h1": "# ", "h2": "## ", "h3": "### ", "h4": "#### ", "h5": "#### ", "h6": "#### "}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.out = []
+        self.skip = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style"):
+            self.skip += 1
+        elif tag == "br":
+            self.out.append("\n")
+        elif tag == "li":
+            self.out.append("\n- ")
+        elif tag in ("strong", "b"):
+            self.out.append("**")
+        elif tag in ("em", "i"):
+            self.out.append("*")
+        elif tag in self.BLOCKS:
+            self.out.append("\n\n" + self.HEADINGS.get(tag, ""))
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style"):
+            self.skip = max(0, self.skip - 1)
+        elif tag in ("strong", "b"):
+            self.out.append("**")
+        elif tag in ("em", "i"):
+            self.out.append("*")
+        elif tag in self.BLOCKS:
+            self.out.append("\n\n")
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.out.append(data)
+
+
+def clean_description(text):
+    """HTML -> Markdown-ish plain text. Plain text passes through; a leading '?' bullet (mangled •) becomes '- '."""
+    if not isinstance(text, str):
+        return ""
+    if "<" in text and ">" in text:
+        parser = _HtmlToMarkdown()
+        parser.feed(text)
+        parser.close()
+        text = "".join(parser.out)
+    text = re.sub(r"(?m)^[ \t]*[?•·▪●]\s+(?=\S)", "- ", text)
+    text = re.sub(r"\*\*\s*\*\*", "", text)          # empty bold left by <strong></strong>
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
 # Ask JobDataLake for descriptions
 # I wish I could have just gotten this in search_jobs but jobdatalake has special needs for descriptions.
 # ------------------------------------------------------------
@@ -141,7 +198,7 @@ def get_job_description(api_key, job_handle):
     description = job.get("description")
     if not isinstance(description, str):
         raise JobDataLakeError("JobDataLake sent back a reply without a job description.")
-    return description
+    return clean_description(description)
 
 
 # ------------------------------------------------------------

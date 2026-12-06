@@ -58,7 +58,7 @@ class CheckApplyUrlTests(SimpleTestCase):
     @patch(PUBLIC, return_value=IP)
     def test_redirect_is_followed_to_a_dead_page(self, _):
         replies = iter([(301, "/moved"), (404, None)])
-        with patch(FETCH, side_effect=lambda url, ip: next(replies)):
+        with patch(FETCH, side_effect=lambda url, ip, remaining: next(replies)):
             self.assertEqual(check_apply_url("https://acme.example/old"), "broken")
 
     @patch(PUBLIC, return_value=IP)
@@ -225,3 +225,83 @@ class PreferIpv4Tests(SimpleTestCase):
         infos = [(10, 1, 6, "", ("2606:4700::6810:84e5", 443, 0, 0))]
         with patch("listings.apply_check.socket.getaddrinfo", return_value=infos):
             self.assertEqual(apply_check._resolve_public("example.test", 443), "2606:4700::6810:84e5")
+
+
+class ReviewFollowUpTests(SimpleTestCase):
+    def setUp(self):
+        apply_check._cache.clear()
+
+    def test_uppercase_scheme_is_checked_not_missing(self):
+        with patch(PUBLIC, return_value=IP), patch(FETCH, return_value=(404, None)):
+            self.assertEqual(check_apply_url("HTTPS://Acme.example/x"), "broken")
+
+    def test_stuck_dns_pool_turns_new_lookups_away_instead_of_queueing(self):
+        import threading
+        release = threading.Event()
+        started = []
+
+        def hang(*args):
+            started.append(1)
+            release.wait(5)
+            return [(2, 1, 6, "", (IP, 80))]
+
+        try:
+            with patch("socket.getaddrinfo", side_effect=hang), patch.object(apply_check, "DNS_TIMEOUT_SECONDS", 0.02):
+                for _ in range(apply_check._DNS_SLOTS):
+                    with self.assertRaises(TimeoutError):
+                        apply_check._resolve_public("hang.example", 80)
+                with self.assertRaises(TimeoutError):  # pool full: refused at once, not queued
+                    apply_check._resolve_public("hang.example", 80)
+                self.assertLessEqual(len(started), apply_check._DNS_SLOTS)
+        finally:
+            release.set()
+
+    def test_slot_is_returned_when_a_lookup_finishes(self):
+        info = [(2, 1, 6, "", (IP, 80))]
+        with patch("socket.getaddrinfo", return_value=info):
+            for _ in range(apply_check._DNS_SLOTS * 3):
+                self.assertEqual(apply_check._resolve_public("ok.example", 80), IP)
+
+    def test_whole_check_has_a_deadline_across_redirects(self):
+        calls = []
+
+        def slow(url, ip, remaining):
+            calls.append(remaining)
+            import time
+            time.sleep(0.06)
+            return 302, "/next"
+
+        with patch(PUBLIC, return_value=IP), patch(FETCH, side_effect=slow), \
+                patch.object(apply_check, "TOTAL_DEADLINE_SECONDS", 0.1):
+            self.assertEqual(check_apply_url("https://acme.example/a"), "ok")  # too slow to judge
+        self.assertLess(len(calls), apply_check.MAX_REDIRECTS)
+
+    def test_trickling_server_is_cut_off_at_the_deadline(self):
+        import socket
+        import threading
+        import time
+        server = socket.socket()
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        stop = threading.Event()
+
+        def trickle():
+            conn, _ = server.accept()
+            conn.recv(1024)
+            while not stop.is_set():
+                try:
+                    conn.send(b"H")
+                except OSError:
+                    break
+                time.sleep(0.05)
+            conn.close()
+
+        threading.Thread(target=trickle, daemon=True).start()
+        started = time.monotonic()
+        try:
+            with self.assertRaises((OSError, http.client.HTTPException)):
+                apply_check._fetch_status(f"http://trickle.example:{server.getsockname()[1]}/", "127.0.0.1", 0.5)
+            self.assertLess(time.monotonic() - started, 3)
+        finally:
+            stop.set()
+            server.close()

@@ -44,6 +44,18 @@ class LoginThrottleTests(SecurityTestCase):
         # even the right password waits, otherwise the lock would not stop guessing
         self.assertEqual(self.post("correct-horse-1").status_code, 429)
 
+    def test_someone_elsewhere_cannot_lock_the_owner_out(self):
+        for _ in range(LOGIN_MAX_FAILURES + 2):
+            self.client.post(
+                "/api/auth/login", {"username": "sec", "password": "wrong"},
+                content_type="application/json", HTTP_X_FORWARDED_FOR="203.0.113.9",
+            )
+        response = self.client.post(
+            "/api/auth/login", {"username": "sec", "password": "correct-horse-1"},
+            content_type="application/json", HTTP_X_FORWARDED_FOR="198.51.100.4",
+        )
+        self.assertEqual(response.status_code, 200)
+
     def test_successful_login_resets_the_count(self):
         for _ in range(LOGIN_MAX_FAILURES - 1):
             self.post("wrong")
@@ -84,3 +96,10 @@ class ProdSettingsHardeningTests(SimpleTestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertGreaterEqual(int(result.stdout.strip()), 31536000)
+
+
+class ThrottleCounterTests(SecurityTestCase):
+    def test_hit_returns_a_distinct_increasing_count(self):
+        from accounts import throttle
+        counts = [throttle.hit("t", "x", 60) for _ in range(5)]
+        self.assertEqual(counts, [1, 2, 3, 4, 5])

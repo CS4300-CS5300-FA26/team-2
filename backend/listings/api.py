@@ -13,7 +13,7 @@ from django.db import IntegrityError, transaction  # PR review: for the note loc
 
 from .models import Bookmark, Listing, Note, Report
 from .apply_check import check_apply_url
-from .jobdatalake import JobDataLakeError, get_job_description, key_is_usable
+from .jobdatalake import JobDataLakeError, clean_description, get_job_description, key_is_usable
 
 from django.utils import timezone   # So that reports record when they were made
 
@@ -276,7 +276,8 @@ def get_description(request, listing_id):
     listing = get_object_or_404(Listing, id=listing_id)
     # If already has description in database or is not from jobdatalake
     if listing.description or not listing.external_id:
-        return JsonResponse({"description": listing.description})
+        # Rows saved before cleaning existed may still hold raw HTML
+        return JsonResponse({"description": clean_description(listing.description)})
     # if the jobdatalake api key not set, error
     if not key_is_usable(settings.JOBDATALAKE_API_KEY):
         return JsonResponse({"detail": "JOBDATALAKE_API_KEY is not set."}, status=503)
@@ -287,7 +288,7 @@ def get_description(request, listing_id):
         return JsonResponse({"detail": str(error)}, status=502)
     # Save the description in the listing
     listing.save(update_fields=["description"])
-    return JsonResponse({"description": listing.description})
+    return JsonResponse({"description": clean_description(listing.description)})
 
 
 # The Apply button opens the app's /apply/<id> page, which asks this first: does the job's
@@ -296,9 +297,8 @@ def get_description(request, listing_id):
 @require_http_methods(["GET"])
 def apply_check_view(request, listing_id):
     # the server makes an outbound request per call, so cap how often one person can trigger it
-    if throttle.is_limited("apply", request.user.pk, APPLY_CHECKS_PER_MINUTE):
+    if throttle.hit("apply", request.user.pk, 60) > APPLY_CHECKS_PER_MINUTE:
         return JsonResponse({"detail": "Too many link checks. Wait a minute."}, status=429)
-    throttle.hit("apply", request.user.pk, 60)
     listing = get_object_or_404(Listing, id=listing_id)
     status = check_apply_url(listing.apply_url)
     return JsonResponse({

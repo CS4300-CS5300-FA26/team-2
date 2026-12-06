@@ -94,18 +94,24 @@ def me(request):
 @require_POST
 def login_view(request):
     data = _body(request)
-    # Keyed by username, not IP: behind the gateway every client shares the proxy's address.
-    # Trade-off: someone can lock a known username out of logging in for 15 minutes.
+    # Two counters: per (username, client address) is the everyday limit, so a stranger who knows
+    # a username can't lock the real owner out from another address; per username alone is a much
+    # higher ceiling that still stops a brute force spread over many addresses.
     who = str(data.get("username"))[:150]
-    if throttle.is_limited("login", who, LOGIN_MAX_FAILURES):
+    forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "").split(",")[0].strip()
+    client = forwarded or request.META.get("REMOTE_ADDR", "")
+    over = (
+        throttle.hit("login", f"{who}|{client}", LOGIN_WINDOW_SECONDS) > LOGIN_MAX_FAILURES
+        or throttle.hit("login-user", who, LOGIN_WINDOW_SECONDS) > LOGIN_MAX_FAILURES * 10
+    )
+    if over:
         return JsonResponse(
             {"errors": {"__all__": ["Too many failed log-in attempts. Try again in a few minutes."]}}, status=429
         )
     user = authenticate(request, username=data.get("username"), password=data.get("password"))
     if user is None:
-        throttle.hit("login", who, LOGIN_WINDOW_SECONDS)
         return _errors({"__all__": ["Please enter a correct username and password."]})
-    throttle.reset("login", who)
+    throttle.reset("login", f"{who}|{client}")
     login(request, user)
     return JsonResponse({"user": _user_json(user)})
 
