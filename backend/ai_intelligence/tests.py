@@ -198,3 +198,30 @@ class AiTests(TestCase):
         # Too many characters in reasoning
         with self.assertRaises(ValueError):
             parse_credibility_response("Reasons: This listing seems fascinating! The company, Shinra Corp seems like it is the most ethical company in the world, and they would do nothing wrong. You should definitely apply for their position, and enter the fabulous wondrous world of Mako mining! I need a few more characters to be over the limit. Final Score: 69")
+
+
+class ScoringFailureTests(TestCase):
+    """Any failure while scoring must leave the listing saved, unscored, and logged."""
+
+    def setUp(self):
+        patcher = patch("ai_intelligence.signals.OpenAI")
+        self.mock_openai = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def assert_unscored(self):
+        with self.assertLogs("ai_intelligence.signals", level="ERROR"):
+            listing = Listing.objects.create(title="job", company="company")
+        self.assertTrue(Listing.objects.filter(pk=listing.pk).exists())
+        self.assertIsNone(listing.score.score)
+
+    def test_none_message_leaves_listing_unscored(self):
+        self.mock_openai.return_value.chat.completions.create.return_value.choices[0].message.content = None
+        self.assert_unscored()
+
+    def test_empty_choices_leaves_listing_unscored(self):
+        self.mock_openai.return_value.chat.completions.create.return_value.choices = []
+        self.assert_unscored()
+
+    def test_unexpected_exception_leaves_listing_unscored(self):
+        self.mock_openai.return_value.chat.completions.create.side_effect = RuntimeError("boom")
+        self.assert_unscored()

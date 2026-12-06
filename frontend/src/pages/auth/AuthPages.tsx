@@ -46,7 +46,7 @@ function Shell({ title, subtitle, children }: { title: string; subtitle: string;
   );
 }
 
-const safeNext = (n: string | null) => (n && n.startsWith("/") && !n.startsWith("//") ? n : "/feed");
+const safeNext = (n: string | null) => (n && n.startsWith("/") && !n.startsWith("//") && !n.includes("\\") ? n : "/feed");
 
 export function LoginPage() {
   const nav = useNavigate();

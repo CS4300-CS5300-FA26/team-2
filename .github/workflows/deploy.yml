@@ -6,10 +6,18 @@ on:
       - main
   workflow_dispatch:
 
+# Deploys authenticate with publish-profile/ACR secrets, not the GitHub token.
+permissions:
+  contents: read
+
 jobs:
   checks:
     name: CI checks
     uses: ./.github/workflows/ci.yml
+    # a called workflow cannot exceed the caller's permissions; ci.yml lint-workflows needs checks: write
+    permissions:
+      contents: read
+      checks: write
 
   deploy-backend:
     name: Deploy backend (Django API)

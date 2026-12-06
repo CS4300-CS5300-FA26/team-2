@@ -7,6 +7,10 @@ on:
       - main
   workflow_call:
 
+# CI only reads the repo; without this the token gets the repo's (often write) default.
+permissions:
+  contents: read
+
 jobs:
   frontend:
     name: Build React frontend
@@ -124,6 +128,10 @@ jobs:
   lint-workflows:
     name: Lint GitHub Actions workflows
     runs-on: ubuntu-latest
+    # reviewdog's default reporter creates a check run via the Checks API
+    permissions:
+      contents: read
+      checks: write
 
     steps:
       - name: Check out repository

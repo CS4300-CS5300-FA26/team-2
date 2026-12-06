@@ -1,9 +1,16 @@
+from contextlib import contextmanager
+from datetime import timedelta
+from unittest.mock import patch
+
 from django.contrib.auth import get_user_model
+from django.core import mail
 from django.core.management import call_command
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.utils import timezone
 
 from listings.models import Listing
+from tracking.management.commands.run_alert_matching import CLAIM_TTL, _claim_pending, _release, create_notifications
 from tracking.models import Alert, Notification
 
 User = get_user_model()
@@ -413,3 +420,85 @@ class NoDuplicateEmailsTests(TestCase):
         call_command("run_alert_matching")
         self.assertEqual(len(mail.outbox), 1)
         self.assertEqual(Notification.objects.filter(emailed_at__isnull=False).count(), 3)
+
+
+class AlertCommandRobustnessTests(TestCase):
+    def test_inactive_user_gets_no_notifications(self):
+        user = User.objects.create_user(username="gone", password="pw", is_active=False)
+        Alert.objects.create(user=user, keywords="backend")
+        Listing.objects.create(title="Backend Intern", company="Acme")
+        call_command("run_alert_matching")
+        self.assertEqual(Notification.objects.count(), 0)
+
+    def test_notifications_list_does_not_query_per_row(self):
+        from rest_framework.test import APIClient
+        user = User.objects.create_user(username="n", password="pw")
+        alert = Alert.objects.create(user=user, keywords="x")
+        for i in range(5):
+            Notification.objects.create(user=user, alert=alert, listing=Listing.objects.create(title=f"x{i}", company="c"))
+        client = APIClient()
+        client.force_authenticate(user)
+        with self.assertNumQueries(1):
+            self.assertEqual(len(client.get("/api/notifications/").data), 5)
+
+
+class RaceTests(TestCase):
+    """Overlapping runs / crashed runs (deterministic: each step of the race is played in order)."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="r", password="pw", email="r@example.com")
+        self.alert = Alert.objects.create(user=self.user, keywords="backend", notify_method="email")
+        self.listing = Listing.objects.create(title="Backend Intern", company="Acme")
+
+    def test_database_refuses_duplicate_notification(self):
+        Notification.objects.create(user=self.user, alert=self.alert, listing=self.listing)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Notification.objects.create(user=self.user, alert=self.alert, listing=self.listing)
+
+    def test_create_notifications_survives_a_run_that_inserted_first(self):
+        # the other run inserts after match_alert() listed the listing as new
+        def match_then_other_run_inserts(alert):
+            found = list(Listing.objects.all())
+            Notification.objects.create(user=self.user, alert=alert, listing=self.listing)
+            return found
+
+        with patch("tracking.management.commands.run_alert_matching.match_alert", match_then_other_run_inserts):
+            create_notifications(self.alert)
+        self.assertEqual(Notification.objects.filter(alert=self.alert).count(), 1)
+
+    def test_second_claim_gets_nothing_while_first_is_outstanding(self):
+        Notification.objects.create(user=self.user, alert=self.alert, listing=self.listing)
+        now = timezone.now()
+        self.assertEqual(len(_claim_pending(self.alert, now)), 1)
+        self.assertEqual(_claim_pending(self.alert, now), [])  # same `now`: still nothing
+
+    def test_release_by_one_run_does_not_free_another_runs_claim(self):
+        Notification.objects.create(user=self.user, alert=self.alert, listing=self.listing)
+        mine = _claim_pending(self.alert)
+        stale_copy = list(mine)
+        # simulate: my claim expired and another run re-claimed it, then my late _release runs
+        Notification.objects.update(claimed_at=timezone.now() - timedelta(minutes=30))
+        theirs = _claim_pending(self.alert)
+        self.assertEqual(len(theirs), 1)
+        _release(stale_copy)
+        self.assertIsNotNone(Notification.objects.get().claimed_at)
+
+    def test_claim_from_a_crashed_run_is_retaken_after_expiry(self):
+        Notification.objects.create(user=self.user, alert=self.alert, listing=self.listing)
+        _claim_pending(self.alert)  # run dies here: never sent, never released
+        self.assertIsNone(Notification.objects.get().emailed_at)
+        self.assertEqual(_claim_pending(self.alert), [])  # recent claim: another run may be sending
+        Notification.objects.update(claimed_at=timezone.now() - CLAIM_TTL - timedelta(seconds=1))
+        self.assertEqual(len(_claim_pending(self.alert)), 1)
+
+    def test_run_is_skipped_when_another_run_holds_the_lock(self):
+        Notification.objects.create(user=self.user, alert=self.alert, listing=self.listing)
+
+        @contextmanager
+        def busy():
+            yield False
+
+        with patch("tracking.management.commands.run_alert_matching._single_run_lock", busy):
+            call_command("run_alert_matching")
+        self.assertEqual(Notification.objects.filter(emailed_at__isnull=False).count(), 0)
+        self.assertEqual(len(mail.outbox), 0)

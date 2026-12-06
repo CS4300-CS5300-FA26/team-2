@@ -1,11 +1,13 @@
 import logging
 import re
 import urllib.request
+from contextlib import contextmanager
 from datetime import timedelta
 
 from django.conf import settings
 from django.core.mail import send_mail
 from django.core.management.base import BaseCommand
+from django.db import connection
 from django.db.models import Q
 from django.utils.html import escape
 from django.utils import timezone
@@ -157,14 +159,19 @@ def send_alert_created_email(alert, now=None):
     try:
         send_mail(subject=subject, message=text, from_email=None, recipient_list=[user.email], html_message=html)
     except Exception:
-        _release(pending, now)
+        _release(pending)
         raise
+    _mark_emailed(pending, now)
 
 
 def create_notifications(alert):
     """Create a Notification for every listing that newly matches this alert."""
-    for listing in match_alert(alert):
-        Notification.objects.create(user=alert.user, alert=alert, listing=listing)
+    # bulk insert; the unique (alert, listing) constraint plus ignore_conflicts means two overlapping runs
+    # cannot both insert the same pair (the loser's row is skipped, no error)
+    Notification.objects.bulk_create(
+        [Notification(user=alert.user, alert=alert, listing=listing) for listing in match_alert(alert)],
+        ignore_conflicts=True,
+    )
 
 
 def _digest_due(alert, now):
@@ -201,20 +208,37 @@ def process_alert(alert, now, send_digest=True):
         logger.exception("Email send failed for alert id=%s", alert.id)
 
 
-def _claim_pending(alert, now):
-    """Mark this alert's unsent notifications as emailed BEFORE sending, and return the ones this run
-    claimed. The update is atomic, so a second run that overlaps (a retried cron call, say) finds
-    nothing left to send and cannot email the same matches again. A failed send releases the claim."""
-    ids = list(Notification.objects.filter(alert=alert, emailed_at__isnull=True).values_list("id", flat=True))
+CLAIM_TTL = timedelta(minutes=15)  # a claim older than this belongs to a run that died mid-send
+
+
+def _claim_pending(alert, now=None):
+    """Claim this alert's unsent notifications BEFORE sending and return the ones this call claimed.
+
+    The claim is an atomic UPDATE stamped with a fresh timestamp unique to this call (not the run's
+    `now`), so an overlapping run (retried cron call) finds nothing left and cannot email the same
+    matches twice, and can only release or finish its own claim. A claim older than CLAIM_TTL (the
+    process died between claim and send) can be taken again. emailed_at is set only by
+    _mark_emailed, after the send succeeded."""
+    marker = timezone.now()
+    open_rows = Notification.objects.filter(alert=alert, emailed_at__isnull=True).filter(
+        Q(claimed_at__isnull=True) | Q(claimed_at__lt=marker - CLAIM_TTL))
+    ids = list(open_rows.values_list("id", flat=True))
     if not ids:
         return []
-    Notification.objects.filter(id__in=ids, emailed_at__isnull=True).update(emailed_at=now)
-    return list(Notification.objects.filter(id__in=ids, emailed_at=now).select_related("listing"))
+    open_rows.filter(id__in=ids).update(claimed_at=marker)
+    return list(Notification.objects.filter(id__in=ids, emailed_at__isnull=True, claimed_at=marker).select_related("listing"))
 
 
-def _release(claimed, now):
+def _release(claimed):
     """Undo a claim after a failed send so the next run retries those notifications."""
-    Notification.objects.filter(id__in=[n.id for n in claimed], emailed_at=now).update(emailed_at=None)
+    if claimed:
+        Notification.objects.filter(id__in=[n.id for n in claimed], claimed_at=claimed[0].claimed_at,
+                                    emailed_at__isnull=True).update(claimed_at=None)
+
+
+def _mark_emailed(claimed, now):
+    if claimed:
+        Notification.objects.filter(id__in=[n.id for n in claimed], claimed_at=claimed[0].claimed_at).update(emailed_at=now)
 
 
 def _send_pending(alert, now):
@@ -224,8 +248,9 @@ def _send_pending(alert, now):
     try:
         send_notification_email(alert.user, claimed, alert)
     except Exception:
-        _release(claimed, now)
+        _release(claimed)
         raise
+    _mark_emailed(claimed, now)
     return True
 
 
@@ -241,12 +266,39 @@ def _send_digest(alert, now):
         alert.save(update_fields=["last_digest_sent_at"])
 
 
+ALERT_RUN_LOCK_ID = 43000002  # arbitrary app-wide key for the Postgres advisory lock
+
+
+@contextmanager
+def _single_run_lock():
+    """Yield True if this is the only run (Postgres session advisory lock, shared by every instance),
+    False if another run holds it. SQLite (dev/tests) has no such lock: always True; the claim and
+    the unique (alert, listing) constraint keep overlapping runs correct there."""
+    if connection.vendor != "postgresql":
+        yield True
+        return
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_try_advisory_lock(%s)", [ALERT_RUN_LOCK_ID])
+        got = cursor.fetchone()[0]
+        try:
+            yield got
+        finally:
+            if got:
+                cursor.execute("SELECT pg_advisory_unlock(%s)", [ALERT_RUN_LOCK_ID])
+
+
 class Command(BaseCommand):
     help = "Match active alerts against new listings and create/send notifications."
 
     def handle(self, *args, **options):
         now = timezone.now()
-        for alert in Alert.objects.filter(is_active=True):
-            process_alert(alert, now)
+        with _single_run_lock() as acquired:
+            if not acquired:
+                logger.warning("run_alert_matching is already running elsewhere; skipping this run")
+                return
+            # deactivated users get no email; select_related + iterator keep many alerts to one query
+            alerts = Alert.objects.filter(is_active=True, user__is_active=True).select_related("user")
+            for alert in alerts.iterator():
+                process_alert(alert, now)
 
         ping_honeybadger_checkin()

@@ -8,6 +8,7 @@ from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
 from rest_framework import viewsets
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
+from rest_framework.throttling import UserRateThrottle
 
 from django.utils import timezone
 
@@ -20,9 +21,18 @@ logger = logging.getLogger(__name__)
 
 # The Alerts page loads this list before any create/edit/delete, so setting the
 # csrftoken cookie here guarantees the frontend has a token to send back.
+class AlertCreateThrottle(UserRateThrottle):
+    """Each new email alert sends a confirmation email, so creating them is rate limited."""
+    scope = "alert_create"
+
+    def allow_request(self, request, view):
+        return request.method != "POST" or super().allow_request(request, view)
+
+
 @method_decorator(ensure_csrf_cookie, name="list")
 class AlertViewSet(viewsets.ModelViewSet):
     serializer_class = AlertSerializer
+    throttle_classes = [AlertCreateThrottle]
 
     def get_queryset(self):
         return Alert.objects.filter(user=self.request.user)
@@ -50,7 +60,8 @@ class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = NotificationSerializer
 
     def get_queryset(self):
-        return Notification.objects.filter(user=self.request.user)
+        # the serializer reads listing.title/company: join once instead of one query per row
+        return Notification.objects.filter(user=self.request.user).select_related("listing")
 
 
 @api_view(["POST"])

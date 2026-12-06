@@ -123,7 +123,8 @@ class NotificationAPITests(APITestCase):
 
     def test_list_only_returns_own_notifications_newest_first(self):
         older = Notification.objects.create(user=self.user, alert=self.alert, listing=self.listing)
-        newer = Notification.objects.create(user=self.user, alert=self.alert, listing=self.listing)
+        newer = Notification.objects.create(
+            user=self.user, alert=self.alert, listing=Listing.objects.create(title="Backend Dev", company="Acme"))
         Notification.objects.create(
             user=self.other,
             alert=Alert.objects.create(user=self.other, keywords="x"),

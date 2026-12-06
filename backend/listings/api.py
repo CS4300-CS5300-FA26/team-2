@@ -1,6 +1,7 @@
 """JSON API for the job feed and saved jobs (session auth, 401 JSON when logged out)."""
 import json
 from django.conf import settings
+from accounts import throttle
 from accounts.api import is_profile_complete
 from functools import wraps
 
@@ -8,11 +9,11 @@ from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
 from django.views.decorators.http import require_http_methods
 from django.db.models import F
-from django.db import transaction  # PR review: for the note lock
+from django.db import IntegrityError, transaction  # PR review: for the note lock
 
 from .models import Bookmark, Listing, Note, Report
 from .apply_check import check_apply_url
-from .jobdatalake import JobDataLakeError, get_job_description
+from .jobdatalake import JobDataLakeError, get_job_description, key_is_usable
 
 from django.utils import timezone   # So that reports record when they were made
 
@@ -27,6 +28,7 @@ REPORT_REASONS = {"fake", "inappropriate", "harmful-or-illegal"}
 # Sprint 4 (security report F3): limits so nobody can fill up our database with notes
 MAX_NOTE_LENGTH = 2000   # characters in one note
 MAX_NOTES_PER_JOB = 50   # notes on one saved job
+APPLY_CHECKS_PER_MINUTE = 30  # apply-link checks (outbound requests) per user
 
 
 # Sprint 4 (F6, PR review): some broken characters (like "\ud800") can't be
@@ -186,7 +188,10 @@ def add_note(request, listing_id):
     # PR review: lock this saved job while we count and add, so 2 requests
     # at the same time can't both sneak past the 50 note limit
     with transaction.atomic():
-        Bookmark.objects.select_for_update().get(id=bookmark.id)
+        try:
+            Bookmark.objects.select_for_update().get(id=bookmark.id)
+        except Bookmark.DoesNotExist:  # un-saved in another tab since the lookup above
+            return JsonResponse({"detail": "Not found."}, status=404)
         if bookmark.notes.count() >= MAX_NOTES_PER_JOB:
             return JsonResponse({"detail": f"A saved job can have at most {MAX_NOTES_PER_JOB} notes."}, status=400)
         note = Note.objects.create(bookmark=bookmark, text=text)
@@ -221,9 +226,10 @@ def set_status(request, listing_id):
     if status not in STATUSES:
         return JsonResponse({"detail": "Unknown status."}, status=400)
 
-    bookmark.status = status
-    bookmark.save()
-    return JsonResponse({"id": listing_id, "status": bookmark.status})
+    # UPDATE, not save(): save() on a bookmark un-saved in another tab would INSERT it back
+    if not Bookmark.objects.filter(id=bookmark.id).update(status=status):
+        return JsonResponse({"detail": "Not found."}, status=404)
+    return JsonResponse({"id": listing_id, "status": status})
 
 
 # Spring 3
@@ -243,21 +249,21 @@ def report_listing(request, listing_id):
     if not isinstance(reason, str) or reason not in REPORT_REASONS:
         return JsonResponse({"detail": "Invalid report reason."}, status=400)
 
-    # Debug
-    print(request)
-    print(listing.reports)
-
     # Ensure same user cannot use api to make several reports
     # https://stackoverflow.com/a/9371143/31725092
     if any(r.user == request.user.get_username() for r in listing.reports.all()):
         return JsonResponse({"detail": "This user has already made a report for this listing."})
 
-    report = Report.objects.create(
-        user=request.user.get_username(),
-        time=timezone.now(),
-        listing=listing,
-        reportReason=reason,
-    )
+    try:
+        with transaction.atomic():
+            report = Report.objects.create(
+                user=request.user.get_username(),
+                time=timezone.now(),
+                listing=listing,
+                reportReason=reason,
+            )
+    except IntegrityError:  # a concurrent request got in first (unique listing + user)
+        return JsonResponse({"detail": "This user has already made a report for this listing."})
     return JsonResponse({"id": report.id}, status=201)
 
 
@@ -272,7 +278,7 @@ def get_description(request, listing_id):
     if listing.description or not listing.external_id:
         return JsonResponse({"description": listing.description})
     # if the jobdatalake api key not set, error
-    if not settings.JOBDATALAKE_API_KEY:
+    if not key_is_usable(settings.JOBDATALAKE_API_KEY):
         return JsonResponse({"detail": "JOBDATALAKE_API_KEY is not set."}, status=503)
     try:
         # Try to get the jobdatalake description
@@ -289,6 +295,10 @@ def get_description(request, listing_id):
 @api_login_required
 @require_http_methods(["GET"])
 def apply_check_view(request, listing_id):
+    # the server makes an outbound request per call, so cap how often one person can trigger it
+    if throttle.is_limited("apply", request.user.pk, APPLY_CHECKS_PER_MINUTE):
+        return JsonResponse({"detail": "Too many link checks. Wait a minute."}, status=429)
+    throttle.hit("apply", request.user.pk, 60)
     listing = get_object_or_404(Listing, id=listing_id)
     status = check_apply_url(listing.apply_url)
     return JsonResponse({

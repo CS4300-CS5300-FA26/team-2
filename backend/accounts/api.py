@@ -20,6 +20,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
 from .forms import ProfileForm, VerifyCodeForm
+from . import throttle
 from .models import EmailVerification
 
 # after this many wrong codes the code stops working (US1.3)
@@ -28,6 +29,9 @@ MAX_CODE_ATTEMPTS = 5
 CODE_LIFETIME = timedelta(minutes=10)
 # at most one code email per this long, so nobody can flood an inbox (US1.3)
 RESEND_COOLDOWN = timedelta(minutes=1)
+# wrong passwords per username before login pauses; resets on success or after the window
+LOGIN_MAX_FAILURES = 10
+LOGIN_WINDOW_SECONDS = 15 * 60
 
 User = get_user_model()
 
@@ -90,9 +94,18 @@ def me(request):
 @require_POST
 def login_view(request):
     data = _body(request)
+    # Keyed by username, not IP: behind the gateway every client shares the proxy's address.
+    # Trade-off: someone can lock a known username out of logging in for 15 minutes.
+    who = str(data.get("username"))[:150]
+    if throttle.is_limited("login", who, LOGIN_MAX_FAILURES):
+        return JsonResponse(
+            {"errors": {"__all__": ["Too many failed log-in attempts. Try again in a few minutes."]}}, status=429
+        )
     user = authenticate(request, username=data.get("username"), password=data.get("password"))
     if user is None:
+        throttle.hit("login", who, LOGIN_WINDOW_SECONDS)
         return _errors({"__all__": ["Please enter a correct username and password."]})
+    throttle.reset("login", who)
     login(request, user)
     return JsonResponse({"user": _user_json(user)})
 
@@ -108,10 +121,15 @@ def signup(request):
     form = UserCreationForm(_body(request))
     if not form.is_valid():
         return _errors(form.errors)
-    user = form.save()
+    try:
+        # one transaction: never a user without the "still owes steps 2 and 3" row
+        with transaction.atomic():
+            user = form.save()
+            EmailVerification.objects.create(user=user)
+    except IntegrityError:
+        # same username signed up between the form's uniqueness check and the insert
+        return _errors({"username": ["A user with that username already exists."]})
     login(request, user)
-    # remember they still owe steps 2 and 3 (ProfileStepMiddleware checks this)
-    EmailVerification.objects.create(user=user)
     return JsonResponse({"user": _user_json(user)}, status=201)
 
 

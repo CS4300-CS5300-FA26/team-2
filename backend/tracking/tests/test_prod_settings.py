@@ -45,3 +45,11 @@ class ProdEmailSettingsTests(SimpleTestCase):
             "EMAIL_HOST": "smtp.example.com",
         })
         self.assertIn("acs_email.AcsEmailBackend", result.stdout)
+
+
+class KeyVaultGuardTests(SimpleTestCase):
+    def test_unresolved_references_are_dropped_and_real_values_kept(self):
+        from pathfinder.settings.base import drop_unresolved_keyvault_refs
+        env = {"A": "@Microsoft.KeyVault(SecretUri=https://x/)", "B": "real", "C": ""}
+        drop_unresolved_keyvault_refs(env)
+        self.assertEqual(env, {"B": "real", "C": ""})

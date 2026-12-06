@@ -13,6 +13,7 @@ export default function AlertsPage() {
   const [form, setForm] = useState<AlertInput>(emptyForm);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);  // blocks a double-click from creating two alerts
 
   const reload = () => fetchAlerts().then(setAlerts).catch(() => setError("Failed to load alerts."));
 
@@ -22,6 +23,8 @@ export default function AlertsPage() {
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
+    setSaving(true);
     setError(null);
     try {
       if (editingId !== null) {
@@ -34,6 +37,8 @@ export default function AlertsPage() {
       reload();
     } catch {
       setError("Could not save alert. Check that at least one of keywords, location, or job type is set.");
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -55,7 +60,7 @@ export default function AlertsPage() {
   const remove = (alert: Alert) => deleteAlert(alert.id).then(reload);
 
   return (
-    <section>
+    <section className="alerts-page">
       <h2>Alerts</h2>
       {error && <p role="alert">{error}</p>}
       <form onSubmit={submit}>
@@ -100,7 +105,7 @@ export default function AlertsPage() {
         </select>
         {form.frequency === "daily" && (
           <>
-            <label htmlFor="alert-digest-time">Digest time</label>
+            <label htmlFor="alert-digest-time">Digest time (UTC)</label>
             <input
               id="alert-digest-time"
               type="time"
@@ -109,7 +114,7 @@ export default function AlertsPage() {
             />
           </>
         )}
-        <button type="submit">{editingId !== null ? "Save" : "Create alert"}</button>
+        <button type="submit" disabled={saving}>{editingId !== null ? "Save" : "Create alert"}</button>
         {editingId !== null && (
           <button type="button" onClick={cancelEdit}>Cancel</button>
         )}

@@ -134,3 +134,7 @@ main li { background: var(--surface); border: 1px solid var(--border); border-ra
   .auth-wrap { margin-top: 1rem; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* Alerts page: space the raw buttons out */
+.alerts-page form button { margin: .75rem .5rem 0 0; }
+.alerts-page li button { margin-left: .5rem; }

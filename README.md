@@ -76,6 +76,11 @@ Once the account is verified, the email can't be changed through the sign-up API
 verification). On step 3, "Change it" fixes a mistyped email and sends a new code (the old one stops working),
 and two requests at the same moment can't get extra code guesses or extra code emails.
 
+### Account page
+Click your name in the top bar to open `/account`. You can see your username and change your first name,
+last name and email. A new email is saved but has to be confirmed again with an emailed code (you are sent to
+the verify step), and the one-minute limit on changing the email applies. An email another account uses is refused.
+
 ### US1.4: Username and real name
 The username (step 1, used to log in) is separate from the real name (step 2), and both are
 saved to the profile. Usernames are unique ignoring capitals; two people can share a real name.
@@ -121,6 +126,14 @@ Listings can be filtered and sorted by different variables
 On the job feed (`/feed/`), each listing has a bookmark icon. Clicking it saves the listing,
 and the icon fills in to show it's bookmarked. Clicking it again removes the bookmark.
 
+### Apply button
+Every listing has an **Apply** button (feed and Saved Jobs). It opens `/apply/<id>` in a new tab, where the server
+checks the job's link first: a working link sends you on to the employer, and a missing or dead link shows a
+"this application link isn't working" page with the job's name and buttons back to the feed and Saved Jobs.
+Dead means a 404/410, a name that doesn't resolve, a refused connection or a redirect loop; sites that block bots
+or are slow count as working. The server only fetches public web addresses (localhost, private networks and cloud
+metadata are refused, including after redirects), and the check is limited to 30 per minute per user.
+
 ### US4.2: Saved Jobs Page
 Logged-in users can see all their bookmarked listings at `/saved/`, or by clicking the
 "Saved Jobs" link at the top of the job feed. Each user only sees their own bookmarks.
@@ -154,6 +167,10 @@ Each run uses **1 API credit**, no matter how many jobs come back, and jobs alre
 saved are skipped. Options: `--query` (keywords, default any), `--function`
 (job type, default `eng`; use `""` for all), and `--limit` (1–100).
 The key goes in `backend/.env` as `JOBDATALAKE_API_KEY=...` and is **never committed**.
+A key pasted twice, wrapped in quotes or written as `NAME=key` is repaired automatically. If an import saves nothing,
+run `python manage.py check_jobdatalake`: it makes one request (1 credit), never prints the key, and says whether
+JobDataLake returned full job data or treated the call as anonymous. `import_jobs --dry-run` fetches and reports
+without saving. Keys start with `jdl_`.
 
 ### US5.1–US5.6: Job alerts
 Logged-in users can create alerts from keywords, location, or job type on the Alerts page,
@@ -161,6 +178,12 @@ choose email or in-app notifications, pick instant or daily delivery, and pause,
 delete alerts. The Notification History page lists past alerts and the listings that
 triggered them. Matching runs with `python manage.py run_alert_matching` (schedule it hourly).
 Email alerts need the email settings below.
+
+Creating an alert acts straight away: it matches the jobs already in the feed and, for an email alert, sends **one**
+email that confirms the alert and lists every current match (instant alerts email all new matches together, never
+one email per job; long lists show the first 25 and "and N more"). Daily digests go out in the hour after the digest
+time (UTC) once per day, never when the alert is created. Alerts match on keywords (title or company), location and
+job type, and every criterion an alert has must match. Only `http`/`https` apply links appear in emails.
 
 ## Azure deployment (gateway -> web + api)
 
@@ -190,9 +213,15 @@ Every Django JSON endpoint must live under `/api/`. Infra is in `infra/terraform
 | `EMAIL_PORT` | Optional | `587` | Defaults to 587 |
 | `EMAIL_USE_TLS` | Optional | `True` | Defaults to True |
 | `JOBDATALAKE_API_KEY` | For real job listings | your JobDataLake key | Lets `python manage.py import_jobs` fetch jobs (1 credit per run) |
+| `SITE_URL` | Recommended | `https://path-finders.app` | Public address used for links inside emails (defaults to `https://path-finders.app`) |
+| `ACS_EMAIL_ENDPOINT` | Azure email | `https://<name>.unitedstates.communication.azure.com` | When set, email is sent through Azure Communication Services with the app's managed identity (no key). Set by Terraform (`infra/terraform/acs_email.tf`) together with `DEFAULT_FROM_EMAIL` |
+| `ALERTS_CRON_TOKEN` | For hourly alerts | long random string | Bearer token for `POST /api/internal/run-alerts/` (see the alerts note below) |
+| `OPENAI_MODEL` | Optional | model name | Model used for credibility scores and resume features |
 
-> ⚠️ **Alerts only fire when the matching job runs.** Nothing schedules it automatically yet.
-> Add a Railway cron job (e.g. every hour, `0 * * * *`) that runs
+> ⚠️ **Alerts only fire when the matching job runs.** On Azure the GitHub Actions workflow
+> `.github/workflows/alerts-cron.yml` calls `POST /api/internal/run-alerts/` every hour with a bearer token
+> (`ALERTS_CRON_TOKEN`: the GitHub repo secret and the Key Vault secret `ALERTS-CRON-TOKEN` must hold the same value;
+> the endpoint returns 404 until the token is set). On Railway, add a cron job (e.g. `0 * * * *`) that runs
 > `python manage.py run_alert_matching` with the same variables as the backend.
 
 See `.env.example` for the full list used by Docker Compose.
@@ -228,6 +257,7 @@ This section records where and when team members used AI assistance: the tool us
 | Seth | Codex (OpenAI) | US2.4 resume parsing service, editable profile page, API, tests, behavior scenario, and troubleshooting | Used for guidance and code suggestions; I reviewed each change, tested the complete feature in the browser, and ran the automated tests |
 | Nicole | Claude (Anthropic) | Sprint 3 tooling: flake8 lint in CI with a report, fixing the old lint problems, Dependabot setup and grouping, Django 5.2 upgrade | Used as a starting point; I ran the tests and lint myself, checked that CI and the deploy were green, and committed the final work |
 | Nicole | Claude (Anthropic) | Sprint 4 security fixes for notes (report F6 and F3): text checks, 2000-character and 50-note limits, row lock, unit and concurrency tests, plus the Vite 8 upgrade | Used as a starting point; I wrote the tests first and confirmed they failed (TDD), worked through the PR review comments, ran all tests and npm audit, and committed the final work |
+| Riley | Claude (Anthropic) | Alert emails (one combined email, confirmation on create, digest timing, safe links), Azure Communication Services email backend and Terraform, hourly alerts workflow and endpoint, Account page, Apply button with link check and broken-link page, JobDataLake key repair and diagnostics, Behave scenarios, README | Used as a starting point and for independent review passes (races, errors, security, Postgres, browser); I reviewed the changes, ran the tests and CI checks, and committed the final work |
 | [Add more as needed] | | | |
 
 ### Notes

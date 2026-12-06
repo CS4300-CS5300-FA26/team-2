@@ -45,6 +45,11 @@ def check_resume_ai_limit(user):
     )
 
 
+def _lock_owner(user):
+    """Lock the owner's row until the transaction ends, so one account's resume writes run in turn."""
+    return get_user_model().objects.select_for_update().get(pk=user.pk)
+
+
 def serialize(resume):
     return {
         "id": resume.id,
@@ -115,7 +120,12 @@ def update_resume_fields(request, resume_id):
             status=400,
         )
 
-    updated_resume = form.save()
+    # UPDATE only these columns: a full save() would revert is_default/file changed by a concurrent
+    # request, or re-insert a resume that was deleted meanwhile
+    Resume.objects.filter(pk=resume.pk).update(**form.cleaned_data)
+    updated_resume = Resume.objects.filter(pk=resume.pk).first()
+    if updated_resume is None:
+        return JsonResponse({"detail": "Not found."}, status=404)
 
     return JsonResponse(
         serialize(updated_resume),
@@ -230,14 +240,18 @@ def set_default_resume(request, resume_id):
         )
 
     with transaction.atomic():
+        _lock_owner(request.user)  # two at once could otherwise leave two defaults
+        # re-check under the lock BEFORE clearing the old default: returning 404 after the clear would
+        # commit it and leave the account with no default at all
+        if not request.user.resumes.filter(pk=resume.pk).exists():
+            return JsonResponse({"detail": "Not found."}, status=404)  # deleted meanwhile
         request.user.resumes.filter(
             is_default=True,
         ).update(
             is_default=False,
         )
-
+        request.user.resumes.filter(pk=resume.pk).update(is_default=True)
         resume.is_default = True
-        resume.save(update_fields=["is_default"])
 
     return JsonResponse(
         serialize(resume),
@@ -264,9 +278,13 @@ def delete_resume(request, resume_id):
 
     file_name = resume.file.name
     storage = resume.file.storage
-    was_default = resume.is_default
 
     with transaction.atomic():
+        _lock_owner(request.user)
+        resume = Resume.objects.filter(id=resume_id, owner=request.user).first()
+        if resume is None:  # a concurrent delete won
+            return JsonResponse({"detail": "Not found."}, status=404)
+        was_default = resume.is_default
         resume.delete()
 
         if was_default:
@@ -315,33 +333,40 @@ def replace_resume(request, resume_id):
             },
             status=400,
         )
-    old_file_name = resume.file.name
-    storage = resume.file.storage
+    with transaction.atomic():
+        # lock and re-read, so a concurrent delete / set-default / field edit is not overwritten
+        # by this request's stale copy (form.save() writes every column)
+        _lock_owner(request.user)
+        resume = Resume.objects.filter(id=resume_id, owner=request.user).first()
+        if resume is None:
+            return JsonResponse({"detail": "Not found."}, status=404)
+        old_file_name = resume.file.name
+        storage = resume.file.storage
 
-    form = ResumeUploadForm(
-        request.POST,
-        request.FILES,
-        instance=resume,
-    )
-
-    if not form.is_valid():
-        return JsonResponse(
-            {
-                "detail": "Replacement failed.",
-                "errors": {
-                    field: list(errors)
-                    for field, errors in form.errors.items()
-                },
-            },
-            status=400,
+        form = ResumeUploadForm(
+            request.POST,
+            request.FILES,
+            instance=resume,
         )
 
-    updated_resume = form.save()
+        if not form.is_valid():
+            return JsonResponse(
+                {
+                    "detail": "Replacement failed.",
+                    "errors": {
+                        field: list(errors)
+                        for field, errors in form.errors.items()
+                    },
+                },
+                status=400,
+            )
 
-    if old_file_name != updated_resume.file.name:
-        def delete_old_file():
-            storage.delete(old_file_name)
-        transaction.on_commit(delete_old_file)
+        updated_resume = form.save()
+
+        if old_file_name != updated_resume.file.name:
+            def delete_old_file():
+                storage.delete(old_file_name)
+            transaction.on_commit(delete_old_file)
     return JsonResponse(
         serialize(updated_resume),
         status=200,

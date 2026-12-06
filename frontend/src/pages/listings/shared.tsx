@@ -113,7 +113,9 @@ export function JobDetails({ listing }: { listing: Listing }) {
   const remote = REMOTE_LABELS[remote_type];
 
   // put location and remote type together with a dot between them, skipping empty ones
-  const place = [location, remote].filter(Boolean).join(" · ");
+  // (skip the remote tag when the location already says it, e.g. "Remote" -> not "Remote · Remote")
+  const tag = remote && !location.toLowerCase().includes(remote.toLowerCase()) ? remote : "";
+  const place = [location, tag].filter(Boolean).join(" · ");
 
   return (
     <p className="job-details">

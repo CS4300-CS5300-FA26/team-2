@@ -1154,3 +1154,75 @@ class ResumeUploadTests(TestCase):
 
         with self.assertRaises(ResumeFeedbackError):
             get_resume_feedback(resume)
+
+
+class ResumeRaceTests(TestCase):
+    """Another request changes the resume between this view's lookup and its write."""
+
+    def setUp(self):
+        self.media_dir = TemporaryDirectory()
+        self.settings_override = override_settings(MEDIA_ROOT=self.media_dir.name)
+        self.settings_override.enable()
+        self.addCleanup(self.media_dir.cleanup)
+        self.addCleanup(self.settings_override.disable)
+        self.user = get_user_model().objects.create_user(
+            username="racer", password="test-password-123", first_name="T", last_name="U", email="racer@example.com")
+
+    def sign_in(self):
+        self.client.force_login(self.user)
+
+    create_resume = ResumeUploadTests.create_resume
+
+    def test_field_edit_keeps_default_set_by_a_concurrent_request(self):
+        resume = self.create_resume()
+        self.sign_in()
+        from .forms import ResumeFieldsForm
+        real = ResumeFieldsForm.is_valid
+
+        def valid_after_other_request(form):
+            Resume.objects.filter(pk=resume.pk).update(is_default=True)
+            return real(form)
+
+        with patch.object(ResumeFieldsForm, "is_valid", valid_after_other_request):
+            response = self.client.post(reverse("resumes:update_fields", args=[resume.id]), {"skills": "Go", "experience": "", "education": ""})
+        self.assertEqual(response.status_code, 200)
+        resume.refresh_from_db()
+        self.assertEqual((resume.skills, resume.is_default), ("Go", True))
+
+    def test_field_edit_does_not_resurrect_a_deleted_resume(self):
+        resume = self.create_resume()
+        self.sign_in()
+        from .forms import ResumeFieldsForm
+        real = ResumeFieldsForm.is_valid
+
+        def valid_after_delete(form):
+            Resume.objects.filter(pk=resume.pk).delete()
+            return real(form)
+
+        with patch.object(ResumeFieldsForm, "is_valid", valid_after_delete):
+            response = self.client.post(reverse("resumes:update_fields", args=[resume.id]), {"skills": "Go", "experience": "", "education": ""})
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(Resume.objects.exists())
+
+
+class SetDefaultRaceTests(TestCase):
+    def test_set_default_of_a_resume_deleted_meanwhile_keeps_the_old_default(self):
+        with TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            user = get_user_model().objects.create_user(
+                username="racer", password="pw", first_name="R", last_name="C", email="racer@example.com")
+
+            def pdf(name):
+                return SimpleUploadedFile(name, b"%PDF-1.4 x", content_type="application/pdf")
+
+            old = Resume.objects.create(owner=user, file=pdf("old.pdf"), is_default=True)
+            gone = Resume.objects.create(owner=user, file=pdf("gone.pdf"))
+            self.client.force_login(user)
+
+            def delete_it(owner):  # the other tab's delete lands just before our lock
+                Resume.objects.filter(pk=gone.pk).delete()
+
+            with patch("resumes.api._lock_owner", side_effect=delete_it):
+                response = self.client.post(reverse("resumes:set_default", args=[gone.id]))
+            self.assertEqual(response.status_code, 404)
+            old.refresh_from_db()
+            self.assertTrue(old.is_default)  # the old code cleared it, then committed the 404

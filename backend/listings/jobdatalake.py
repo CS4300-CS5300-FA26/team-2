@@ -145,6 +145,16 @@ def get_job_description(api_key, job_handle):
 
 
 # ------------------------------------------------------------
+# Is this a real API key we can send?
+# On Azure the key comes from Key Vault. If that lookup fails, the setting holds the
+# reference text ("@Microsoft.KeyVault(...)") instead of a key. Sending that wastes
+# a credit and gets back stripped-down jobs, so treat it the same as "no key".
+# ------------------------------------------------------------
+def key_is_usable(key):
+    return bool(key) and not key.startswith("@Microsoft.KeyVault")
+
+
+# ------------------------------------------------------------
 # Only keep normal web links (http:// or https://).
 # This stops a bad link like "javascript:..." from ever reaching our page.
 # ------------------------------------------------------------
