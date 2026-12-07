@@ -1,4 +1,5 @@
 import hmac
+import logging
 
 from django.conf import settings
 from django.core.management import call_command
@@ -8,8 +9,13 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from rest_framework import viewsets
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 
+from django.utils import timezone
+
+from tracking.management.commands.run_alert_matching import create_notifications, process_alert, send_alert_created_email
 from tracking.models import Alert, Notification
 from tracking.serializers import AlertSerializer, NotificationSerializer
+
+logger = logging.getLogger(__name__)
 
 
 # The Alerts page loads this list before any create/edit/delete, so setting the
@@ -22,7 +28,22 @@ class AlertViewSet(viewsets.ModelViewSet):
         return Alert.objects.filter(user=self.request.user)
 
     def perform_create(self, serializer):
-        serializer.save(user=self.request.user)
+        alert = serializer.save(user=self.request.user)
+        # Act right away so the user sees it work. The steps are independent: matching must still
+        # happen if the confirmation email fails, and nothing here may fail the create.
+        now = timezone.now()
+        try:
+            if alert.notify_method == Alert.NotifyMethod.EMAIL:
+                create_notifications(alert)
+            else:
+                process_alert(alert, now, send_digest=False)
+        except Exception:
+            logger.exception("Matching failed for new alert id=%s", alert.id)
+        if alert.notify_method == Alert.NotifyMethod.EMAIL:
+            try:
+                send_alert_created_email(alert, now)  # one email: confirmation + current matches
+            except Exception:
+                logger.exception("Confirmation email failed for new alert id=%s", alert.id)
 
 
 class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
