@@ -8,6 +8,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from datetime import timedelta
 from django.utils import timezone
+from listings.models import Listing
 from .services import (
     ResumeFeedbackError,
     create_file_data,
@@ -1083,6 +1084,62 @@ class ResumeUploadTests(TestCase):
 
         self.assertEqual(response.status_code, 405)
         feedback_function.assert_not_called()
+
+    def test_resume_match_sorts_best_fit_first(self):
+        resume = self.create_resume()
+        resume.is_default = True
+        resume.skills = "Python, Django"
+        resume.save(update_fields=["is_default", "skills"])
+
+        Listing.objects.bulk_create([
+            Listing(
+                title="Backend Developer",
+                company="Example Software",
+                description="Build web applications with Python and Django.",
+            ),
+            Listing(
+                title="Graphic Designer",
+                company="Example Studio",
+                description="Design brand materials with Illustrator.",
+            ),
+        ])
+        self.sign_in()
+
+        response = self.client.get(
+            "/api/listings/feed/",
+            {"sort_by": "resume-match"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        titles = [job["title"] for job in response.json()["listings"]]
+        self.assertEqual(titles, ["Backend Developer", "Graphic Designer"])
+
+    def test_resume_match_does_not_use_another_users_resume(self):
+        other_user = self.create_user("other-match-user")
+        other_resume = self.create_resume(owner=other_user)
+        other_resume.skills = "Python"
+        other_resume.save(update_fields=["skills"])
+        self.sign_in()
+
+        response = self.client.get(
+            "/api/listings/feed/",
+            {"sort_by": "resume-match"},
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Upload a resume", response.json()["detail"])
+
+    def test_resume_match_explains_when_skills_are_missing(self):
+        self.create_resume()
+        self.sign_in()
+
+        response = self.client.get(
+            "/api/listings/feed/",
+            {"sort_by": "resume-match"},
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Parse your resume or add skills", response.json()["detail"])
 
     def test_list_includes_own_resume_fields(self):
         resume = self.create_resume()

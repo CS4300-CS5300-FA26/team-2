@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 
-export type SortBy = "date-desc" | "date-asc" | "score-desc" | "score-asc";
+export type SortBy = "date-desc" | "date-asc" | "score-desc" | "score-asc" | "resume-match";
 export type FeedFilters = { sortBy: SortBy; minScore: number; maxScore: number; location: string };
 
 export const DEFAULT_FILTERS: FeedFilters = { sortBy: "date-desc", minScore: 0, maxScore: 100, location: "" };
@@ -10,6 +10,7 @@ const SORT_OPTIONS: [SortBy, string][] = [
   ["date-asc", "Date posted (asc)"],
   ["score-desc", "Score (desc)"],
   ["score-asc", "Score (asc)"],
+  ["resume-match", "Resume match"],
 ];
 
 type Props = {
