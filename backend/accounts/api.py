@@ -105,7 +105,9 @@ def login_view(request):
     if user is None:
         return _errors({"__all__": ["Please enter a correct username and password."]})
     if TwoFactor.objects.filter(user=user, enabled=True).exists():
-        # US1.5: the password was right, but they aren't logged in until login_mfa gets the app code
+        # US1.5: the password was right, but they aren't logged in until login_mfa gets the app code.
+        # logout() first, so a session that was already logged in doesn't stay logged in meanwhile.
+        logout(request)
         request.session["mfa_user"] = user.pk
         request.session["mfa_started"] = time.time()
         return JsonResponse({"user": None, "mfa_required": True})

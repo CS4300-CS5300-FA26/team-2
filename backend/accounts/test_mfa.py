@@ -89,6 +89,15 @@ class MfaTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.me()["username"], "ada")
 
+    def test_password_step_while_logged_in_logs_out_until_the_code(self):
+        app = self.turn_on()
+        other = User.objects.create_user("bob", password=PASSWORD, email="bob@example.com")
+        self.client.force_login(other)
+        self.assertEqual(self.password_step().json(), {"user": None, "mfa_required": True})
+        self.assertIsNone(self.me())
+        self.post("/api/auth/login/mfa", {"code": self.next_code(app)})
+        self.assertEqual(self.me()["username"], "ada")
+
     def test_code_step_needs_the_password_step_first(self):
         app = self.turn_on()
         response = self.post("/api/auth/login/mfa", {"code": self.next_code(app)})
