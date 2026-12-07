@@ -63,7 +63,9 @@ def run_alerts(request):
     # an unresolved Key Vault reference is not a secret; treat it as "not configured"
     if not token or token.startswith("@Microsoft.KeyVault"):
         raise Http404
-    supplied = request.headers.get("Authorization", "").removeprefix("Bearer ")
+    header = request.headers.get("Authorization", "")
+    # require the "Bearer " scheme; a bare token in the header must not pass
+    supplied = header.removeprefix("Bearer ") if header.startswith("Bearer ") else ""
     if not hmac.compare_digest(supplied.encode(), token.encode()):
         return JsonResponse({"detail": "Invalid token."}, status=403)
     call_command("run_alert_matching")

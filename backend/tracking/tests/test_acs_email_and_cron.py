@@ -56,6 +56,13 @@ class RunAlertsEndpointTests(TestCase):
         self.assertEqual(self.client.post(self.url, headers={"Authorization": "Bearer nope"}).status_code, 403)
 
     @override_settings(ALERTS_CRON_TOKEN="s3cret")
+    def test_bare_token_without_bearer_scheme_is_forbidden(self):
+        with mock.patch("tracking.views.call_command") as run:
+            response = self.client.post(self.url, headers={"Authorization": "s3cret"})
+        self.assertEqual(response.status_code, 403)
+        run.assert_not_called()
+
+    @override_settings(ALERTS_CRON_TOKEN="s3cret")
     def test_valid_token_runs_matching(self):
         with mock.patch("tracking.views.call_command") as run:
             response = self.client.post(self.url, headers={"Authorization": "Bearer s3cret"})

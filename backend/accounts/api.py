@@ -154,6 +154,36 @@ def signup_profile(request):
     return JsonResponse({"user": _user_json(user)})
 
 
+# The Account page: a finished account can look at and edit its profile. Names save
+# straight away. A new email is saved too, but it must be verified again like at sign-up
+# (the account counts as unverified until the emailed code is entered), so a typo or
+# someone else's address can never pass as verified.
+@require_POST
+@transaction.atomic
+def account_update(request):
+    if not request.user.is_authenticated:
+        return _not_logged_in()
+    user = _lock_user(request)
+    pending = EmailVerification.objects.filter(user=user).first()
+    old_email = user.email  # is_valid() below writes the new values onto user
+    form = ProfileForm(_body(request), instance=user)
+    if not form.is_valid():
+        return _errors(form.errors)
+    email_changed = form.cleaned_data["email"].lower() != old_email.lower()
+    # same one-minute limit as changing the email on the verify step
+    if email_changed and pending and pending.code and timezone.now() - pending.sent_at < RESEND_COOLDOWN:
+        return _errors({"email": ["Wait a minute before changing your email again."]})
+    try:
+        with transaction.atomic():
+            user = form.save()
+    except IntegrityError:
+        return _errors({"email": ["An account with this email already exists."]})
+
+    if email_changed and settings.EMAIL_VERIFICATION:
+        send_verification_code(user)
+    return JsonResponse({"user": _user_json(user)})
+
+
 # Makes a new random 6-digit code for the user and emails it to them (US1.3).
 # Returns False (and sends nothing) if a code was emailed less than a minute ago.
 def send_verification_code(user):
