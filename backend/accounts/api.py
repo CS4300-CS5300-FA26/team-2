@@ -320,6 +320,8 @@ def mfa_status(request):
 
 # US1.5, turning it on, part 1: a new secret, shown as a QR code to scan with the app.
 # It isn't on yet: mfa_enable turns it on once the app gives a right code.
+# Asks for the password again, so someone with a stolen logged-in session can't put
+# two-step login on their own phone and lock the real owner out.
 @require_POST
 @transaction.atomic
 def mfa_setup(request):
@@ -328,6 +330,16 @@ def mfa_setup(request):
     _lock_user(request)
     if TwoFactor.objects.filter(user=request.user, enabled=True).exists():
         return _errors({"__all__": ["Two-step login is already on."]})
+    password = _body(request).get("password")
+    if not isinstance(password, str) or not request.user.check_password(password):
+        # capped, so a stolen session can't be used to guess the password: 5 wrong logs it out
+        wrong = request.session.get("mfa_setup_wrong", 0) + 1
+        if wrong >= MAX_CODE_ATTEMPTS:
+            logout(request)
+            return _errors({"__all__": ["Too many wrong passwords. Log in again."]})
+        request.session["mfa_setup_wrong"] = wrong
+        return _errors({"password": ["That password is not correct."]})
+    request.session.pop("mfa_setup_wrong", None)
     secret = pyotp.random_base32()
     TwoFactor.objects.update_or_create(
         user=request.user, defaults={"secret": secret, "last_step": 0, "attempts": 0}

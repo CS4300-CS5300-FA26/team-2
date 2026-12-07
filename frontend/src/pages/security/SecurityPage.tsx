@@ -35,7 +35,12 @@ export default function SecurityPage() {
     }
   };
 
-  const start = () => run(async () => setSetup(await apiPost<{ secret: string; qr: string }>("/api/auth/mfa/setup")));
+  // asks for the password again, so a stolen logged-in session can't set it up on someone else's phone
+  const start = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const password = String(new FormData(e.currentTarget).get("password") ?? "");
+    run(async () => setSetup(await apiPost<{ secret: string; qr: string }>("/api/auth/mfa/setup", { password })));
+  };
 
   const submitCode = (path: string, done: string) => (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -79,7 +84,11 @@ export default function SecurityPage() {
       ) : (
         <Card>
           <p><strong>Two-step login is off.</strong> Turn it on so a stolen password alone isn't enough to get into your account.</p>
-          <Button variant="primary" onClick={start} disabled={busy}>Set up two-step login</Button>
+          {/* own key so React doesn't reuse the "Turn off" code box (and the typed code) as the password box */}
+          <form key="setup" className="bare" onSubmit={start}>
+            <Field label="Your password" name="password" type="password" autoComplete="current-password" required />
+            <Button variant="primary" type="submit" disabled={busy}>Set up two-step login</Button>
+          </form>
         </Card>
       )}
     </div>

@@ -1,10 +1,12 @@
 """US1.5: two-step login with an authenticator app."""
 import time
+from datetime import timedelta
 from unittest import mock
 
 import pyotp
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.utils import timezone
 
 from .models import TwoFactor
 
@@ -27,7 +29,7 @@ class MfaTests(TestCase):
     def turn_on(self):
         """Log in, scan the QR code (we just read the secret) and enter a code. Returns the app."""
         self.client.force_login(self.user)
-        setup = self.post("/api/auth/mfa/setup").json()
+        setup = self.post("/api/auth/mfa/setup", {"password": PASSWORD}).json()
         self.assertTrue(setup["qr"].startswith("data:image/svg+xml;base64,"))
         app = pyotp.TOTP(setup["secret"])
         self.assertEqual(self.post("/api/auth/mfa/enable", {"code": app.now()}).status_code, 200)
@@ -43,10 +45,36 @@ class MfaTests(TestCase):
 
     def test_setup_needs_a_right_code_before_it_turns_on(self):
         self.client.force_login(self.user)
-        self.post("/api/auth/mfa/setup")
+        self.post("/api/auth/mfa/setup", {"password": PASSWORD})
         response = self.post("/api/auth/mfa/enable", {"code": "000000"})
         self.assertEqual(response.status_code, 400)
         self.assertFalse(self.client.get("/api/auth/mfa").json()["enabled"])
+
+    def test_setup_needs_the_password_again(self):
+        # a stolen logged-in session alone can't put two-step login on someone else's phone
+        self.client.force_login(self.user)
+        for body in ({}, {"password": "wrong"}, {"password": 123}):
+            response = self.post("/api/auth/mfa/setup", body)
+            self.assertEqual(response.status_code, 400)
+            self.assertIn("password", response.json()["errors"])
+        self.assertFalse(TwoFactor.objects.exists())
+
+    def test_five_wrong_passwords_at_setup_log_the_session_out(self):
+        self.client.force_login(self.user)
+        for _ in range(4):
+            self.post("/api/auth/mfa/setup", {"password": "wrong"})
+        self.assertIsNotNone(self.me())
+        response = self.post("/api/auth/mfa/setup", {"password": "wrong"})
+        self.assertIn("Log in again", response.json()["errors"]["__all__"][0])
+        self.assertIsNone(self.me())
+
+    def test_starting_setup_again_replaces_the_unfinished_one(self):
+        self.client.force_login(self.user)
+        first = pyotp.TOTP(self.post("/api/auth/mfa/setup", {"password": PASSWORD}).json()["secret"])
+        second = pyotp.TOTP(self.post("/api/auth/mfa/setup", {"password": PASSWORD}).json()["secret"])
+        self.assertEqual(TwoFactor.objects.filter(user=self.user).count(), 1)
+        self.assertEqual(self.post("/api/auth/mfa/enable", {"code": first.now()}).status_code, 400)
+        self.assertEqual(self.post("/api/auth/mfa/enable", {"code": second.now()}).status_code, 200)
 
     def test_without_mfa_login_is_unchanged(self):
         self.assertEqual(self.password_step().json()["user"]["username"], "ada")
@@ -97,6 +125,18 @@ class MfaTests(TestCase):
         # starting over with the password doesn't reset the count
         self.password_step()
         self.assertEqual(self.post("/api/auth/login/mfa", {"code": self.next_code(app)}).status_code, 400)
+
+    def test_lockout_ends_after_15_minutes(self):
+        app = self.turn_on()
+        self.password_step()
+        for _ in range(5):
+            self.post("/api/auth/login/mfa", {"code": "000000"})
+        later = timezone.now() + timedelta(minutes=16)
+        with mock.patch("accounts.api.timezone.now", return_value=later):
+            self.password_step()
+            response = self.post("/api/auth/login/mfa", {"code": app.at(later)})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.me()["username"], "ada")
 
     def test_code_step_times_out(self):
         app = self.turn_on()
