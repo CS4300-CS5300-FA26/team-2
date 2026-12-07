@@ -11,6 +11,7 @@ import http.client
 import ipaddress
 import re
 import socket
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
@@ -19,6 +20,7 @@ from urllib.parse import urljoin, urlsplit
 MAX_REDIRECTS = 4
 MAX_URL_LENGTH = 2048
 TIMEOUT_SECONDS = 5
+TOTAL_DEADLINE_SECONDS = 10  # whole check, redirects included
 DNS_TIMEOUT_SECONDS = 3
 CACHE_SECONDS = 300
 CACHE_MAX = 512
@@ -26,8 +28,12 @@ USER_AGENT = "Pathfinder/1.0 (CS4300 student project; apply-link check)"
 
 # getaddrinfo cannot be given a timeout, so it runs in a small worker pool and we stop waiting
 # after DNS_TIMEOUT_SECONDS. A stuck lookup keeps its worker, but only 4 can ever be stuck, so
-# outbound work stays bounded. (While the pool is stuck, checks answer "ok" via the timeout.)
-_dns_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="apply-dns")
+# outbound work stays bounded. Admission is bounded too: a slot is taken before a lookup is queued
+# and given back when it finishes, so a stuck pool turns new checks away instead of queueing them
+# ("ok" is the answer then, since we can't tell the link is bad).
+_DNS_SLOTS = 4
+_dns_pool = ThreadPoolExecutor(max_workers=_DNS_SLOTS, thread_name_prefix="apply-dns")
+_dns_slots = threading.BoundedSemaphore(_DNS_SLOTS)
 # Results per URL are cached briefly so repeated clicks cost nothing. ponytail: process-local
 # dict; use django's cache framework if the app ever runs several workers and it matters.
 _cache = {}
@@ -47,7 +53,14 @@ def _resolve_public(host, port):
     """Resolve once. Returns the IP to connect to if EVERY address is public, None if the
     name doesn't resolve, False if any address is internal. Raises TimeoutError if DNS hangs.
     getaddrinfo also normalises decimal/octal/hex IPv4 literals (2130706433, 0177.1, 0x7f.1)."""
-    future = _dns_pool.submit(socket.getaddrinfo, host, port, 0, socket.SOCK_STREAM)
+    if not _dns_slots.acquire(blocking=False):
+        raise TimeoutError("dns busy")
+    try:
+        future = _dns_pool.submit(socket.getaddrinfo, host, port, 0, socket.SOCK_STREAM)
+    except BaseException:
+        _dns_slots.release()
+        raise
+    future.add_done_callback(lambda _f: _dns_slots.release())
     try:
         infos = future.result(timeout=DNS_TIMEOUT_SECONDS)
     except FutureTimeout:
@@ -106,24 +119,42 @@ class _PinnedHTTPS(_Pinned, http.client.HTTPSConnection):
     pass
 
 
-def _fetch_status(url, ip):
-    """HEAD the URL at the given (already validated) IP without following redirects.
-    Returns (status code, Location header)."""
+def _abort(connection):
+    """Watchdog: shutting the socket down wakes a blocked read, which a trickling server would
+    otherwise keep going forever (socket timeouts only fire on silence)."""
+    try:
+        if connection.sock:
+            connection.sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
+def _fetch_status(url, ip, remaining):
+    """HEAD the URL at the given (already validated) IP without following redirects, giving up
+    after `remaining` seconds in total. Returns (status code, Location header)."""
     parts = urlsplit(url)
     scheme, host, port = _parse(url)
-    connection = (_PinnedHTTPS if scheme == "https" else _PinnedHTTP)(host, port, timeout=TIMEOUT_SECONDS)
+    connection = (_PinnedHTTPS if scheme == "https" else _PinnedHTTP)(host, port, timeout=min(TIMEOUT_SECONDS, remaining))
     connection.pinned_ip = ip
+    watchdog = threading.Timer(remaining, _abort, (connection,))
+    watchdog.daemon = True
+    watchdog.start()
     try:
         target = (parts.path or "/") + ("?" + parts.query if parts.query else "")
         connection.request("HEAD", target, headers={"User-Agent": USER_AGENT})
         response = connection.getresponse()
         return response.status, response.getheader("Location")
     finally:
+        watchdog.cancel()
         connection.close()
 
 
 def _check(url):
+    deadline = time.monotonic() + TOTAL_DEADLINE_SECONDS
     for _ in range(MAX_REDIRECTS):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return "ok"  # too slow to judge
         parsed = _parse(url)
         if not parsed:
             return "broken"
@@ -131,7 +162,7 @@ def _check(url):
             ip = _resolve_public(parsed[1], parsed[2])
             if not ip:  # None = doesn't resolve, False = internal address
                 return "broken"
-            status, location = _fetch_status(url, ip)
+            status, location = _fetch_status(url, ip, deadline - time.monotonic())
         except TimeoutError:
             return "ok"
         except (OSError, http.client.HTTPException, ValueError, UnicodeError):
@@ -158,7 +189,7 @@ def check_apply_url(url):
     block bots (403, 405, 429, 999), have server errors, or are slow are reported "ok", because
     we can't tell that the link is bad and a person can still open it.
     """
-    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+    if not isinstance(url, str) or not url[:8].lower().startswith(("http://", "https://")):
         return "missing"
     now = time.monotonic()
     hit = _cache.get(url)

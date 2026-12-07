@@ -31,14 +31,19 @@ export default function ApplyPage() {
   const target = result ? safeWebUrl(result.url) : null;
 
   useEffect(() => {
+    let stale = false;  // ignore the answer if we left this job's page before it came back
+    setResult(null);
+    setError("");
     apiGet<ApplyCheck>(`/api/listings/${id}/apply/`)
       .then((r) => {
+        if (stale) return;
         setResult(r);
         // replace (not assign) so Back doesn't land on this page again
         const safe = r.status === "ok" ? safeWebUrl(r.url) : null;
         if (safe) window.location.replace(safe);
       })
-      .catch((e) => { if (!authRedirect(e)) setError(errorText(e)); });
+      .catch((e) => { if (!stale && !authRedirect(e)) setError(errorText(e)); });
+    return () => { stale = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 

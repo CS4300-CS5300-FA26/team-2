@@ -39,6 +39,11 @@ resource "azurerm_linux_web_app" "backend" {
   }
 
   site_config {
+    # No FTP/FTPS deploy endpoint (deploys use the publish profile over HTTPS); explicit so a
+    # provider default change can't open it.
+    ftps_state          = "Disabled"
+    minimum_tls_version = "1.2"
+
     # Required for the health check below and for a 24/7 uptime target;
     # only available Basic tier and up (B1, already selected above).
     always_on = true
@@ -144,7 +149,9 @@ resource "azurerm_linux_web_app" "frontend" {
   https_only = true
 
   site_config {
-    always_on = true
+    always_on           = true
+    ftps_state          = "Disabled"
+    minimum_tls_version = "1.2"
 
     application_stack {
       # Node is only needed as the Oryx build runtime (tsc -b && vite

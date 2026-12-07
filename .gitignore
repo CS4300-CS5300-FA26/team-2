@@ -61,3 +61,7 @@ terraform.rc
 
 # local deploy zips (never commit)
 *-deploy.zip
+
+# Local databases and build archives
+*.sqlite3
+*.zip

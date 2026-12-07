@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiGet, apiPost } from "../../api/client";
 import ReactMarkdown from "react-markdown"; // React allows for text to be interpreted as markdown :3
@@ -23,16 +23,25 @@ export default function FeedPage() {
         }).toString()
       : "";
     setError("");
+    // a slow reply for older filters must not overwrite the list for the current ones
+    let stale = false;
     apiGet<{ listings: Listing[] }>(`/api/listings/feed/${query}`)
-      .then((d) => setListings(d.listings))
-      .catch((e) => { if (!authRedirect(e)) setError(errorText(e)); });
+      .then((d) => { if (!stale) setListings(d.listings); })
+      .catch((e) => { if (!stale && !authRedirect(e)) setError(errorText(e)); });
+    return () => { stale = true; };
   }, [filters]);
+
+  // listing ids whose save/remove request is still in flight: a quick second click would send
+  // an overlapping request, and the replies could land out of order and roll back wrongly
+  const toggling = useRef(new Set<number>());
 
   const setSaved = (id: number, saved: boolean) =>
     setListings((ls) => ls && ls.map((l) => (l.id === id ? { ...l, saved } : l)));
 
   // optimistic: flip now, roll back if the server says no
   async function toggle(l: Listing) {
+    if (toggling.current.has(l.id)) return;
+    toggling.current.add(l.id);
     const next = !l.saved;
     setError("");
     setSaved(l.id, next);
@@ -41,6 +50,8 @@ export default function FeedPage() {
     } catch (e) {
       setSaved(l.id, !next);
       if (!authRedirect(e)) setError(errorText(e));
+    } finally {
+      toggling.current.delete(l.id);
     }
   }
 
@@ -81,7 +92,6 @@ interface ListingCardProps {
   l: Listing,
   toggle: Function,
   report: (id: number, reason: string) => Promise<boolean>
-  key: number
 }
 
 /*
@@ -89,7 +99,7 @@ Moved this to a seperate component so that I can tell specifically which Listing
 I tried so hard to not have to make changes this big to it, but this is the best way I could see.
 tbf this does also help with SRP
 */
-function ListingCard({ l, toggle, report, key }: ListingCardProps) {
+function ListingCard({ l, toggle, report }: ListingCardProps) {
 
   // Change card in reporting stages
   const [isBeingReported, setIsBeingReported] = useState(false);
@@ -110,7 +120,8 @@ function ListingCard({ l, toggle, report, key }: ListingCardProps) {
       const result = await apiGet<{ description: string }>(`/api/listings/${l.id}/description/`);
       setDescription(result.description);
     } catch (e) {
-      if (!authRedirect(e)) setDescriptionError(errorText(e));
+      // generic on purpose: the server detail names upstream keys/credits, not for end users
+      if (!authRedirect(e)) setDescriptionError("The job description couldn't be loaded right now. Try again later.");
     } finally {
       setDescriptionLoading(false);
     }
@@ -134,7 +145,7 @@ function ListingCard({ l, toggle, report, key }: ListingCardProps) {
   // Shows after submit report button is pressed
   if (isReported) {
     return (
-      <li key={key} className="card listing">
+      <li className="card listing">
         <p>Thank you for your report!</p>
       </li>
     )
@@ -142,7 +153,7 @@ function ListingCard({ l, toggle, report, key }: ListingCardProps) {
   // Shows normally
   else if (!isBeingReported) {
     return (
-      <li key={l.id} className="card listing feed-listing">
+      <li className="card listing feed-listing">
         <div>
           <h3>{l.title}</h3>
             <p>{l.company}</p>
@@ -207,7 +218,7 @@ function ListingCard({ l, toggle, report, key }: ListingCardProps) {
   // Shows when flag button is pressed
   else if (isBeingReported) {
     return (
-      <li key={l.id} className="card listing">
+      <li className="card listing">
         <h3>Please select a report reason:</h3>
         <form
           className="report-form"

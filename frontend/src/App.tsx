@@ -1,3 +1,4 @@
+import ThemeToggle from "./components/ThemeToggle";
 import { Link, Navigate, NavLink, Outlet, RouterProvider, createBrowserRouter, useLocation, useNavigate } from "react-router-dom";
 import type { RouteObject } from "react-router-dom";
 import { AuthProvider, useAuth } from "./auth";
@@ -52,6 +53,7 @@ function Layout() {
             ))}
           </div>
           <div className="nav-user">
+            <ThemeToggle />
             {user ? (
               <>
                 <NavLink to="/account" aria-label="Your account">{user.first_name || user.username}</NavLink>

@@ -43,9 +43,14 @@ class Notification(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     read = models.BooleanField(default=False)
     emailed_at = models.DateTimeField(null=True, blank=True)
+    # set while a run is sending this row's email; an old claim (crashed run) can be re-taken
+    claimed_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["alert", "listing"], name="unique_notification_per_alert_listing"),
+        ]
 
     def __str__(self):
         return f"Notification({self.listing} for {self.user})"

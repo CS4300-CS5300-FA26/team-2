@@ -46,6 +46,18 @@ server {
     location / {
         set $frontend https://${FRONTEND_HOST};
         proxy_pass $frontend;
+        # Browser hardening for the SPA (the API location above gets Django's own headers).
+        # proxy_hide_header first so a header the upstream already sends isn't doubled.
+        # CSP is report-only until someone has clicked through the whole app in a browser
+        # with the console open; then drop "-Report-Only" to enforce it.
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header X-Frame-Options;
+        proxy_hide_header Referrer-Policy;
+        proxy_hide_header Content-Security-Policy-Report-Only;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Content-Security-Policy-Report-Only "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
         proxy_ssl_server_name on;
         proxy_set_header Host ${FRONTEND_HOST};
         proxy_set_header X-Real-IP $remote_addr;

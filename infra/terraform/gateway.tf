@@ -47,7 +47,9 @@ resource "azurerm_linux_web_app" "gateway" {
   }
 
   site_config {
-    always_on = true
+    always_on           = true
+    ftps_state          = "Disabled"
+    minimum_tls_version = "1.2"
 
     health_check_path                 = "/healthz"
     health_check_eviction_time_in_min = 2

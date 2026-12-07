@@ -24,7 +24,10 @@ jobs:
 
       # Save only the lines this PR changed into a file
       - name: Get the PR changes
-        run: git diff "origin/${{ github.base_ref }}...HEAD" > pr.diff
+        # via env, never ${{ }} inside the script, so a branch name can't inject shell
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: git diff "origin/${BASE_REF}...HEAD" > pr.diff
 
       - name: Set up Python
         uses: actions/setup-python@v7

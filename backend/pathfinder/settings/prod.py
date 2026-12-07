@@ -30,7 +30,8 @@ CSRF_COOKIE_SECURE = True
 ACS_EMAIL_ENDPOINT = env("ACS_EMAIL_ENDPOINT", default="")
 if ACS_EMAIL_ENDPOINT.startswith("https://"):
     EMAIL_BACKEND = "pathfinder.acs_email.AcsEmailBackend"
-    DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL")
+    # a missing sender must not stop the site booting; sends fail (and are logged) instead
+    DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", default="webmaster@localhost")
 elif env("EMAIL_HOST", default=""):
     EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
     EMAIL_HOST = env("EMAIL_HOST")
@@ -49,6 +50,9 @@ else:
         "EMAIL_HOST, EMAIL_HOST_USER, EMAIL_HOST_PASSWORD and DEFAULT_FROM_EMAIL "
         "(see README: Deployment settings)."
     )
+
+# path-finders.app is on the .app TLD, which browsers only reach over HTTPS anyway, so HSTS is safe.
+SECURE_HSTS_SECONDS = 31536000
 
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")  # Trust the HTTPS header sent by our Railway Nginx gateway
 

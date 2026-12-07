@@ -75,7 +75,8 @@ def create_credscore(sender, instance, created, raw=False, **kwargs):
         # os.environ.get works better in case there is no key
         client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
         response = client.chat.completions.create(
-            model="gpt-6-luna",
+            model=os.environ.get("OPENAI_MODEL", "gpt-6-luna"),
+            timeout=30,  # the default is 10 minutes, and this runs inside the save
             messages=[{"role": "user", "content":
                        f"""You will give this job listing a score from 1-100 for our website.
                 Base the score off of how credible the job listing seems.
@@ -107,7 +108,14 @@ def create_credscore(sender, instance, created, raw=False, **kwargs):
                 reasoning=reasoning,
             )
 
-    except (OpenAIError, KeyError):
+    except Exception as error:
+        # Any failure (OpenAIError, empty choices, a None message...) must leave the listing
+        # saved, but it must not vanish silently either. API/key problems are expected and get
+        # a one-line warning; anything else gets a traceback.
+        if isinstance(error, OpenAIError):
+            logger.warning("Credibility scoring unavailable for listing id=%s: %s", instance.pk, error)
+        else:
+            logger.exception("Credibility scoring failed for listing id=%s", instance.pk)
         CredibilityScore.objects.create(
             listing=instance,
             score=None,

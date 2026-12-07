@@ -95,5 +95,11 @@ class Report(models.Model):
     # The reason this report was made
     reportReason = models.CharField(max_length=256)
 
+    class Meta:
+        # one report per user per listing, enforced by the database (the view's check races)
+        constraints = [
+            models.UniqueConstraint(fields=["listing", "user"], name="unique_report_per_user_listing")
+        ]
+
     def __str__(self):
         return f"Report for {self.listing}"

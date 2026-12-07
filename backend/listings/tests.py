@@ -8,7 +8,7 @@ from django.core.management import call_command  # runs "python manage.py ..." i
 from django.core.management.base import CommandError
 import threading  # PR review: to send many requests at the same time
 import unittest
-from django.db import connection
+from django.db import IntegrityError, connection, transaction
 from django.test import Client, TestCase, TransactionTestCase, override_settings  # override_settings = pretend a setting has a different value
 from django.utils import timezone
 
@@ -223,6 +223,18 @@ class FeedApiTests(ApiTestCase):
 
         self.assertEqual(response.status_code, 503)
         self.assertIn("JOBDATALAKE_API_KEY", response.json()["detail"])
+        mock_get_description.assert_not_called()
+
+    @override_settings(JOBDATALAKE_API_KEY="@Microsoft.KeyVault(VaultName=v;SecretName=JOBDATALAKE-API-KEY)")
+    @patch("listings.api.get_job_description")
+    def test_description_fetch_rejects_unresolved_key_vault_reference(self, mock_get_description):
+        self.listing.external_id = "software-intern-123"
+        self.listing.save()
+        self.client.force_login(self.user)
+
+        response = self.client.get(f"/api/listings/{self.listing.id}/description/")
+
+        self.assertEqual(response.status_code, 503)
         mock_get_description.assert_not_called()
 
 
@@ -507,6 +519,28 @@ class ImportJobsTests(ApiTestCase):
             call_command("import_jobs")
 
         mock_urlopen.assert_not_called()  # no request was sent, so no credit was spent
+
+    # An unresolved Key Vault reference is text, not a key: refuse it and spend no credit
+    @override_settings(JOBDATALAKE_API_KEY="@Microsoft.KeyVault(VaultName=v;SecretName=JOBDATALAKE-API-KEY)")
+    @patch("listings.jobdatalake.urlopen")
+    def test_unresolved_key_vault_reference_is_not_a_key(self, mock_urlopen):
+        with self.assertRaisesMessage(CommandError, "JOBDATALAKE_API_KEY"):
+            call_command("import_jobs")
+
+        mock_urlopen.assert_not_called()
+
+    # Without a valid key the API still answers 200, but its jobs have no job_handle.
+    # That used to look like "0 new jobs (all skipped)"; now it is a clear error.
+    @patch("listings.jobdatalake.urlopen")
+    def test_jobs_without_ids_is_an_error(self, mock_urlopen):
+        keyless = {"title": "Account Manager", "locations": ["Denver, CO"]}
+        mock_urlopen.return_value = fake_reply([keyless, dict(keyless)])
+        count_before = Listing.objects.count()
+
+        with self.assertRaisesMessage(CommandError, "without IDs"):
+            call_command("import_jobs")
+
+        self.assertEqual(Listing.objects.count(), count_before)
 
     # TEST 7: the feed sends the location and apply link to the React page
     def test_feed_includes_location_and_apply_link(self):
@@ -922,3 +956,45 @@ class ConcurrentNoteTests(TransactionTestCase):
         self.assertEqual(errors, [])
         self.assertEqual(sorted(results), [201] + [400] * 9)
         self.assertEqual(Note.objects.count(), 50)
+
+
+class RaceTests(ApiTestCase):
+    """Another tab acts between a view's lookup and its write (each step played in order)."""
+
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(self.user)
+        self.bookmark = Bookmark.objects.create(user=self.user, listing=self.listing)
+
+    def test_set_status_does_not_resurrect_a_just_removed_bookmark(self):
+        real_loads = json.loads
+
+        def loads_after_remove(*args, **kwargs):
+            Bookmark.objects.all().delete()  # un-saved in another tab
+            return real_loads(*args, **kwargs)
+
+        with patch("listings.api.json.loads", loads_after_remove):
+            response = self.client.post(f"/api/listings/{self.listing.id}/status/", {"status": "applied"}, content_type="application/json")
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(Bookmark.objects.exists())
+
+    def test_add_note_on_just_removed_bookmark_is_404_not_500(self):
+        with patch("listings.api.can_be_saved", lambda text: Bookmark.objects.all().delete() or True):
+            response = self.add_note("hi")
+        self.assertEqual(response.status_code, 404)
+
+    def test_database_refuses_second_report_by_same_user(self):
+        Report.objects.create(user="testuser", time=timezone.now(), listing=self.listing, reportReason="fake")
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Report.objects.create(user="testuser", time=timezone.now(), listing=self.listing, reportReason="fake")
+
+    def test_report_losing_the_race_gets_the_already_reported_answer(self):
+        class Stale:  # the view's duplicate check ran before the other request's insert
+            def all(self):
+                return []
+
+        with patch("listings.models.Listing.reports", new_callable=lambda: property(lambda self: Stale())):
+            Report.objects.create(user="testuser", time=timezone.now(), listing=self.listing, reportReason="fake")
+            response = self.client.post(f"/api/listings/{self.listing.id}/report/", {"reason": "fake"}, content_type="application/json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Report.objects.count(), 1)
