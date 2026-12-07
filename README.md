@@ -83,6 +83,15 @@ The People page (`/people`) shows your own name and username and lets you find o
 real name or username (`GET /api/people/?q=`). Results never include emails, and accounts that
 haven't finished signing up don't show.
 
+### US1.5: Two-step login
+On the Security page (`/security`) a user can turn on two-step login: scan a QR code with an
+authenticator app (Google Authenticator, Microsoft Authenticator, Authy...) and type one code to
+confirm. From then on, logging in needs the password and then a 6-digit code from the app
+(`POST /api/auth/login`, then `POST /api/auth/login/mfa`). The code step closes after 5 minutes,
+each code works once, and 5 wrong codes in a row block codes for 15 minutes. Turning it off needs a
+code too. If someone loses their phone, an admin deletes their row under Accounts > Two factors
+in Django admin.
+
 ### US2.1: Resume upload
 Logged-in users can upload a resume (PDF, DOC, or DOCX, up to 5 MB) at `/resumes/upload/`.
 Each user only sees their own uploads.

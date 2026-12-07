@@ -32,5 +32,7 @@ django-storages[azure]==1.14.6
 azure-identity==1.27.0
 sentry-sdk[django]==2.75.0
 django-cors-headers==4.9.0
+pyotp==2.12.4
+qrcode==8.2
 flake8==7.5.0
 azure-communication-email==1.1.0
