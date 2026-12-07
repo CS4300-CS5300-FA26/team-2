@@ -10,7 +10,7 @@ import Card from "../../components/Card";
 import Field from "../../components/Field";
 
 // Shared form plumbing: submit JSON, surface {"errors": {...}} from Django per field.
-function useAuthForm(path: string, onDone: (user: User) => void) {
+function useAuthForm(path: string, onDone: (user: User | null) => void) {
   const [errors, setErrors] = useState<Record<string, string[]>>({});
   const [busy, setBusy] = useState(false);
   const { setUser } = useAuth();
@@ -52,8 +52,25 @@ export function LoginPage() {
   const nav = useNavigate();
   const [params] = useSearchParams();
   const { user } = useAuth();
-  const { submit, busy, err, general } = useAuthForm("/api/auth/login", () => nav(safeNext(params.get("next")), { replace: true }));
+  // US1.5: a right password with two-step login on gives no user yet, so ask for the app code
+  const [needCode, setNeedCode] = useState(false);
+  const goNext = () => nav(safeNext(params.get("next")), { replace: true });
+  const { submit, busy, err, general } = useAuthForm("/api/auth/login", (u) => (u ? goNext() : setNeedCode(true)));
+  const code = useAuthForm("/api/auth/login/mfa", goNext);
   if (user) return <Navigate to={safeNext(params.get("next"))} replace />;
+  if (needCode) {
+    return (
+      <Shell title="Enter your code" subtitle="Two-step login is on. Open your authenticator app and type the 6-digit code for Pathfinder.">
+        {/* own key so React doesn't reuse the username box (and the typed username) for the code */}
+        <form key="mfa" className="bare" onSubmit={code.submit}>
+          {code.general && <Alert>{code.general}</Alert>}
+          <Field label="Code" name="code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} required autoFocus error={code.err("code")} />
+          <Button variant="primary" block type="submit" disabled={code.busy}>{code.busy ? "Checking..." : "Log in"}</Button>
+        </form>
+        <p className="muted"><Button variant="ghost" size="sm" onClick={() => setNeedCode(false)}>Back to password</Button></p>
+      </Shell>
+    );
+  }
   return (
     <Shell title="Log in" subtitle="Welcome back to Pathfinder.">
       <form className="bare" onSubmit={submit}>
@@ -89,7 +106,7 @@ export function SignupPage() {
 export function ProfilePage() {
   const nav = useNavigate();
   const { user } = useAuth();
-  const { submit, busy, err, general } = useAuthForm("/api/auth/signup/profile", (u) => nav(u.email_verified ? "/feed" : "/signup/verify", { replace: true }));
+  const { submit, busy, err, general } = useAuthForm("/api/auth/signup/profile", (u) => nav(u?.email_verified ? "/feed" : "/signup/verify", { replace: true }));
   // finished accounts can't change their email here (the API refuses it)
   if (user?.profile_complete && user.email_verified) return <Navigate to="/feed" replace />;
   return (

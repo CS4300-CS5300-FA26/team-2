@@ -2,9 +2,16 @@
 
 Errors are returned as 400 {"errors": {field_or___all__: [messages]}}.
 """
+import base64
+import hmac
 import json
 import secrets
+import time
 from datetime import timedelta
+
+import pyotp
+import qrcode
+import qrcode.image.svg
 
 from django.contrib.auth import authenticate, login, logout
 from django.conf import settings
@@ -20,7 +27,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
 from .forms import ProfileForm, VerifyCodeForm
-from .models import EmailVerification
+from .models import EmailVerification, TwoFactor
 
 # after this many wrong codes the code stops working (US1.3)
 MAX_CODE_ATTEMPTS = 5
@@ -28,6 +35,10 @@ MAX_CODE_ATTEMPTS = 5
 CODE_LIFETIME = timedelta(minutes=10)
 # at most one code email per this long, so nobody can flood an inbox (US1.3)
 RESEND_COOLDOWN = timedelta(minutes=1)
+# after the right password, the app code has to come within this long (US1.5)
+MFA_LOGIN_WINDOW = timedelta(minutes=5)
+# after MAX_CODE_ATTEMPTS wrong app codes in a row, codes are refused this long (US1.5)
+MFA_LOCKOUT = timedelta(minutes=15)
 
 User = get_user_model()
 
@@ -93,8 +104,33 @@ def login_view(request):
     user = authenticate(request, username=data.get("username"), password=data.get("password"))
     if user is None:
         return _errors({"__all__": ["Please enter a correct username and password."]})
+    if TwoFactor.objects.filter(user=user, enabled=True).exists():
+        # US1.5: the password was right, but they aren't logged in until login_mfa gets the app code.
+        # logout() first, so a session that was already logged in doesn't stay logged in meanwhile.
+        logout(request)
+        request.session["mfa_user"] = user.pk
+        request.session["mfa_started"] = time.time()
+        return JsonResponse({"user": None, "mfa_required": True})
     login(request, user)
     return JsonResponse({"user": _user_json(user)})
+
+
+# Step 2 of logging in for users with two-step login on (US1.5): the 6-digit code from their app.
+@require_POST
+@transaction.atomic
+def login_mfa(request):
+    pk = request.session.get("mfa_user")
+    started = request.session.get("mfa_started", 0)
+    # locked so two guesses at once can't both read the same wrong-code count
+    two_factor = TwoFactor.objects.select_for_update().select_related("user").filter(user_id=pk, enabled=True).first()
+    if two_factor is None or time.time() - started > MFA_LOGIN_WINDOW.total_seconds():
+        return _errors({"__all__": ["Your log-in timed out. Enter your password again."]})
+    error = _code_error(two_factor, _body(request))
+    if error:
+        return _errors({"code": [error]})
+    del request.session["mfa_user"], request.session["mfa_started"]
+    login(request, two_factor.user, backend="django.contrib.auth.backends.ModelBackend")
+    return JsonResponse({"user": _user_json(two_factor.user)})
 
 
 @require_POST
@@ -246,3 +282,103 @@ def people_search(request):
     return JsonResponse({"people": [
         {"username": p.username, "first_name": p.first_name, "last_name": p.last_name} for p in people
     ]})
+
+
+# US1.5: checks a 6-digit code from the user's authenticator app (two_factor must be locked
+# with select_for_update). Returns an error message, or None if the code is right.
+def _code_error(two_factor, data):
+    form = VerifyCodeForm(data)
+    code = form.cleaned_data["code"].strip() if form.is_valid() else ""
+    now = timezone.now()
+    if two_factor.attempts >= MAX_CODE_ATTEMPTS:
+        if now - two_factor.last_failed_at < MFA_LOCKOUT:
+            return "Too many wrong codes. Wait 15 minutes and try again."
+        two_factor.attempts = 0
+    totp = pyotp.TOTP(two_factor.secret)
+    # the code from 30 seconds before or after also works, in case the phone's clock is a bit off
+    for offset in (-1, 0, 1):
+        if hmac.compare_digest(totp.at(now, counter_offset=offset).encode(), code.encode()):
+            step = totp.timecode(now) + offset
+            # a code that was already used doesn't work again (someone could have seen it)
+            if step <= two_factor.last_step:
+                return "That code was already used. Wait for the next one in your app."
+            two_factor.last_step = step
+            two_factor.attempts = 0
+            two_factor.save()
+            return None
+    two_factor.attempts += 1
+    two_factor.last_failed_at = now
+    two_factor.save()
+    return "That code is not correct. Check your authenticator app and try again."
+
+
+# US1.5: the Security page asks whether two-step login is on.
+@require_GET
+def mfa_status(request):
+    if not request.user.is_authenticated:
+        return _not_logged_in()
+    return JsonResponse({"enabled": TwoFactor.objects.filter(user=request.user, enabled=True).exists()})
+
+
+# US1.5, turning it on, part 1: a new secret, shown as a QR code to scan with the app.
+# It isn't on yet: mfa_enable turns it on once the app gives a right code.
+# Asks for the password again, so someone with a stolen logged-in session can't put
+# two-step login on their own phone and lock the real owner out.
+@require_POST
+@transaction.atomic
+def mfa_setup(request):
+    if not request.user.is_authenticated:
+        return _not_logged_in()
+    _lock_user(request)
+    if TwoFactor.objects.filter(user=request.user, enabled=True).exists():
+        return _errors({"__all__": ["Two-step login is already on."]})
+    password = _body(request).get("password")
+    if not isinstance(password, str) or not request.user.check_password(password):
+        # capped, so a stolen session can't be used to guess the password: 5 wrong logs it out
+        wrong = request.session.get("mfa_setup_wrong", 0) + 1
+        if wrong >= MAX_CODE_ATTEMPTS:
+            logout(request)
+            return _errors({"__all__": ["Too many wrong passwords. Log in again."]})
+        request.session["mfa_setup_wrong"] = wrong
+        return _errors({"password": ["That password is not correct."]})
+    request.session.pop("mfa_setup_wrong", None)
+    secret = pyotp.random_base32()
+    TwoFactor.objects.update_or_create(
+        user=request.user, defaults={"secret": secret, "last_step": 0, "attempts": 0}
+    )
+    uri = pyotp.TOTP(secret).provisioning_uri(name=request.user.username, issuer_name="Pathfinder")
+    svg = qrcode.make(uri, image_factory=qrcode.image.svg.SvgPathImage).to_string()
+    return JsonResponse({"secret": secret, "qr": "data:image/svg+xml;base64," + base64.b64encode(svg).decode()})
+
+
+# US1.5, turning it on, part 2: a right code proves the app is set up, so it's safe to require it.
+@require_POST
+@transaction.atomic
+def mfa_enable(request):
+    if not request.user.is_authenticated:
+        return _not_logged_in()
+    two_factor = TwoFactor.objects.select_for_update().filter(user=request.user, enabled=False).first()
+    if two_factor is None:
+        return _errors({"__all__": ["Start setup first."]})
+    error = _code_error(two_factor, _body(request))
+    if error:
+        return _errors({"code": [error]})
+    two_factor.enabled = True
+    two_factor.save()
+    return JsonResponse({"enabled": True})
+
+
+# US1.5: turning it off needs a code too, so someone at an unlocked computer can't just switch it off.
+@require_POST
+@transaction.atomic
+def mfa_disable(request):
+    if not request.user.is_authenticated:
+        return _not_logged_in()
+    two_factor = TwoFactor.objects.select_for_update().filter(user=request.user, enabled=True).first()
+    if two_factor is None:
+        return _errors({"__all__": ["Two-step login is already off."]})
+    error = _code_error(two_factor, _body(request))
+    if error:
+        return _errors({"code": [error]})
+    two_factor.delete()
+    return JsonResponse({"enabled": False})

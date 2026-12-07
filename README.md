@@ -47,6 +47,7 @@ and open your DevEdu app link (with the page address at the end) instead of loca
 | Notification history | Notification History tab in the React app | See past alerts and the listings that triggered them |
 | Admin | `/admin/` | Add listings and manage users (superusers only) |
 | Saved Jobs | `/saved/` | See all the listings you bookmarked in one place |
+| Security | `/security` in the React app | Turn two-step login (authenticator app code) on or off |
 
 ### Running the tests
 
@@ -82,6 +83,18 @@ saved to the profile. Usernames are unique ignoring capitals; two people can sha
 The People page (`/people`) shows your own name and username and lets you find other users by
 real name or username (`GET /api/people/?q=`). Results never include emails, and accounts that
 haven't finished signing up don't show.
+
+### US1.5: Two-step login
+On the Security page (`/security`) a user can turn on two-step login: enter their password again,
+scan a QR code with an authenticator app (Google Authenticator, Microsoft Authenticator, Authy...)
+and type one code to confirm. Asking for the password again means a stolen logged-in session can't
+put two-step login on someone else's phone; 5 wrong passwords there log the session out. From
+then on, logging in needs the password and then a 6-digit code from the app
+(`POST /api/auth/login`, then `POST /api/auth/login/mfa`). Until the code is right, nobody is
+logged in, not even a session that was logged in before. The code step closes after 5 minutes,
+each code works once, and 5 wrong codes in a row block codes for 15 minutes. Turning it off needs a
+code too. If someone loses their phone, an admin deletes their row under Accounts > Two factors
+in Django admin.
 
 ### US2.1: Resume upload
 Logged-in users can upload a resume (PDF, DOC, or DOCX, up to 5 MB) at `/resumes/upload/`.
@@ -232,6 +245,7 @@ This section records where and when team members used AI assistance: the tool us
 | Seth | Codex (OpenAI) | US2.4 resume parsing service, editable profile page, API, tests, behavior scenario, and troubleshooting | Used for guidance and code suggestions; I reviewed each change, tested the complete feature in the browser, and ran the automated tests |
 | Nicole | Claude (Anthropic) | Sprint 3 tooling: flake8 lint in CI with a report, fixing the old lint problems, Dependabot setup and grouping, Django 5.2 upgrade | Used as a starting point; I ran the tests and lint myself, checked that CI and the deploy were green, and committed the final work |
 | Nicole | Claude (Anthropic) | Sprint 4 security fixes for notes (report F6 and F3): text checks, 2000-character and 50-note limits, row lock, unit and concurrency tests, plus the Vite 8 upgrade | Used as a starting point; I wrote the tests first and confirmed they failed (TDD), worked through the PR review comments, ran all tests and npm audit, and committed the final work |
+| Dominick | Claude (Anthropic) | US1.5 two-step login: TwoFactor model and migration, setup/enable/disable and login code API, Security page, login code step, admin reset, tests, and the PR review fixes (password re-check before setup, logging out an existing session at the code step) | Used as a starting point; I reviewed, tested (unit tests and the full flow in the browser), edited, and committed the code |
 | [Add more as needed] | | | |
 
 ### Notes
